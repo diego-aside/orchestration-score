@@ -1,4 +1,5 @@
 import type {
+  Beam,
   Item,
   Measure,
   Note,
@@ -201,12 +202,25 @@ export type TransposeRangeCommand = BaseCommand<
   TransposeRangeParameters
 >;
 
+export interface RestoreEventRepair {
+  eventId: DocumentItemId;
+  event: Item;
+}
+
 export interface RestoreEventParameters {
   partId: string;
   measureNumber: string;
   itemIndex: number;
   event: Item;
   replaceEventId?: DocumentItemId;
+  /*
+   * Beam-group repairs undone together with the restored event: when
+   * the forward DeleteEvent stripped or converted a beam partner's
+   * beam tag to keep the score valid, the inverse restores the
+   * partner's original item here, so undo returns the beam group
+   * exactly. Resolved by event id, not by index.
+   */
+  repairs?: RestoreEventRepair[];
 }
 
 export type RestoreEventCommand = BaseCommand<
@@ -1031,6 +1045,148 @@ function insertNote(
   return success(next, inverse);
 }
 
+/*
+ * Beams live on the note as either the single `beam` field (number 1)
+ * or the `beams` array; read them the same way the parser does.
+ */
+function noteBeams(note: Note): Beam[] {
+  if (note.beams !== undefined) {
+    return note.beams;
+  }
+
+  return note.beam !== undefined
+    ? [{ number: 1, value: note.beam }]
+    : [];
+}
+
+/*
+ * Return a copy of the note with one beam number set to a value, or
+ * stripped when value is null. Both the `beam` and `beams` fields
+ * stay in sync, as the parser keeps them.
+ */
+function setBeamValue(
+  note: Note,
+  number: number,
+  value: string | null,
+): Note {
+  const changed = cloneNote(note);
+  let beams = noteBeams(note);
+
+  if (value === null) {
+    beams = beams.filter((beam) => beam.number !== number);
+  } else if (beams.some((beam) => beam.number === number)) {
+    beams = beams.map((beam) =>
+      beam.number === number ? { ...beam, value } : beam,
+    );
+  } else {
+    beams = [...beams, { number, value }];
+  }
+
+  changed.beams = beams.length > 0 ? beams : undefined;
+  changed.beam = beams.find((beam) => beam.number === 1)?.value;
+  return changed;
+}
+
+interface BeamRepairPlan {
+  partnerIndex: number;
+  repaired: Note;
+}
+
+/*
+ * Beam-group repair for deleting one note. A beam begin without its
+ * end (or an end without its begin) is a validation violation, so
+ * deleting a beamed note must repair the partner in the same command:
+ * a 2-note group loses the beam on the survivor, a longer group
+ * re-anchors on the next (or previous) beamed note. Only the same
+ * measure, staff, voice, and beam number are considered — beams do
+ * not cross barlines, and the validator tracks them per measure. A
+ * "continue" note needs no repair: the begin and end around it stay
+ * paired. Repairs are computed per beam number and composed per
+ * partner, so a 16th-note pair sharing beams 1 and 2 is repaired as
+ * one note change.
+ */
+function beamPartnerRepairs(
+  score: Score,
+  location: EventLocation,
+): BeamRepairPlan[] {
+  const item = location.item;
+  const measure =
+    score.parts[location.partIndex]?.measures[location.measureIndex];
+  if (measure === undefined) {
+    return [];
+  }
+
+  const changesByPartner = new Map<
+    number,
+    { number: number; value: string | null }[]
+  >();
+  for (const beam of noteBeams(item)) {
+    const value = beam.value.trim().toLowerCase();
+    if (value !== "begin" && value !== "end") {
+      continue;
+    }
+
+    const direction = value === "begin" ? 1 : -1;
+    for (
+      let index = location.itemIndex + direction;
+      index >= 0 && index < measure.items.length;
+      index += direction
+    ) {
+      const candidate = measure.items[index];
+      if (candidate.kind !== "note") {
+        continue;
+      }
+      if (
+        candidate.staff !== item.staff ||
+        candidate.voice !== item.voice
+      ) {
+        continue;
+      }
+      const partnerBeam = noteBeams(candidate).find(
+        (candidateBeam) => candidateBeam.number === beam.number,
+      );
+      if (partnerBeam === undefined) {
+        continue;
+      }
+
+      const partnerValue = partnerBeam.value.trim().toLowerCase();
+      let change: { number: number; value: string | null } | undefined;
+      if (value === "begin") {
+        if (partnerValue === "end") {
+          change = { number: beam.number, value: null };
+        } else if (partnerValue === "continue") {
+          change = { number: beam.number, value: "begin" };
+        }
+      } else if (partnerValue === "begin") {
+        change = { number: beam.number, value: null };
+      } else if (partnerValue === "continue") {
+        change = { number: beam.number, value: "end" };
+      }
+
+      if (change !== undefined) {
+        const changes = changesByPartner.get(index) ?? [];
+        changes.push(change);
+        changesByPartner.set(index, changes);
+      }
+      break;
+    }
+  }
+
+  const plans: BeamRepairPlan[] = [];
+  for (const [partnerIndex, changes] of changesByPartner) {
+    const candidate = measure.items[partnerIndex];
+    if (candidate.kind !== "note") {
+      continue;
+    }
+    let repaired = candidate;
+    for (const change of changes) {
+      repaired = setBeamValue(repaired, change.number, change.value);
+    }
+    plans.push({ partnerIndex, repaired });
+  }
+  return plans;
+}
+
 function deleteEvent(
   score: Score,
   command: DeleteEventCommand,
@@ -1082,13 +1238,50 @@ function deleteEvent(
     }
 
     const rest = makeReplacementRest(location.item);
-    const next = replaceItem(
+    let next = replaceItem(
       score,
       location.partIndex,
       location.measureIndex,
       location.itemIndex,
       rest,
     );
+
+    /*
+     * Deleting a beamed note orphans its beam partner, which the
+     * validator rejects. Repair the partner in this same command (a
+     * 2-note group loses the beam, a longer group re-anchors), and
+     * record the partner's original item in the inverse so undo
+     * restores the beam group exactly. Only the fillWithRest branch
+     * repairs: chord and grace members are removed without a rest,
+     * and their inverse is an insert whose reverse is a plain delete
+     * that cannot carry repairs.
+     */
+    const plans = beamPartnerRepairs(score, location);
+    const inverseRepairs: RestoreEventRepair[] = [];
+    for (const plan of plans) {
+      next = replaceItem(
+        next,
+        location.partIndex,
+        location.measureIndex,
+        plan.partnerIndex,
+        plan.repaired,
+      );
+      const partnerEventId = eventIdAtItemIndex(
+        next,
+        location.partIndex,
+        location.measureIndex,
+        plan.partnerIndex,
+      );
+      const original =
+        score.parts[location.partIndex].measures[location.measureIndex]
+          .items[plan.partnerIndex];
+      if (partnerEventId !== undefined && original !== undefined) {
+        inverseRepairs.push({
+          eventId: partnerEventId,
+          event: cloneItem(original),
+        });
+      }
+    }
 
     const replacementId = eventIdAtItemIndex(
       next,
@@ -1102,6 +1295,7 @@ function deleteEvent(
       location.item,
       replacementId,
       "Restore deleted event",
+      inverseRepairs.length > 0 ? inverseRepairs : undefined,
     ));
   }
 
@@ -1874,6 +2068,49 @@ function transposeRange(
   return success(next, inverse);
 }
 
+/*
+ * Apply a RestoreEvent's beam repairs: each repair replaces one beam
+ * partner with its original item (the state before the forward
+ * DeleteEvent stripped or converted it). Returns the reverse repairs
+ * — the partner's state before this restore — so redo restores the
+ * stripped state again. Resolved by event id, so measure renumbering
+ * and item shifts between delete and undo do not matter.
+ */
+function applyRestoreRepairs(
+  score: Score,
+  repairs: RestoreEventRepair[] | undefined,
+):
+  | {
+      ok: true;
+      score: Score;
+      reverseRepairs: RestoreEventRepair[];
+    }
+  | MutationFailure {
+  let next = score;
+  const reverseRepairs: RestoreEventRepair[] = [];
+  for (const repair of repairs ?? []) {
+    const target = resolveEvent(next, repair.eventId);
+    if (target === undefined) {
+      return failure(
+        "target-not-found",
+        `Restore repair event "${repair.eventId}" was not found.`,
+      );
+    }
+    reverseRepairs.push({
+      eventId: repair.eventId,
+      event: cloneItem(target.item),
+    });
+    next = replaceItem(
+      next,
+      target.partIndex,
+      target.measureIndex,
+      target.itemIndex,
+      cloneItem(repair.event),
+    );
+  }
+  return { ok: true, score: next, reverseRepairs };
+}
+
 function restoreEvent(
   score: Score,
   command: RestoreEventCommand,
@@ -1925,13 +2162,22 @@ function restoreEvent(
       );
     }
 
-    const next = replaceItem(
+    const restoredBase = replaceItem(
       score,
       replacement.partIndex,
       replacement.measureIndex,
       replacement.itemIndex,
       cloneItem(parameters.event),
     );
+    const repaired = applyRestoreRepairs(
+      restoredBase,
+      parameters.repairs,
+    );
+    if (!repaired.ok) {
+      return repaired;
+    }
+    const next = repaired.score;
+    const reverseRepairs = repaired.reverseRepairs;
     const restoredId = eventIdAtItemIndex(
       next,
       replacement.partIndex,
@@ -1948,6 +2194,7 @@ function restoreEvent(
         itemIndex: replacement.itemIndex,
         event: cloneItem(replacement.item),
         replaceEventId: restoredId,
+        repairs: reverseRepairs.length > 0 ? reverseRepairs : undefined,
       },
       preconditions: {},
       metadata: {
@@ -1956,6 +2203,13 @@ function restoreEvent(
       },
       internal: true,
     });
+  }
+
+  if (parameters.repairs !== undefined && parameters.repairs.length > 0) {
+    return failure(
+      "invalid-parameters",
+      "RestoreEvent repairs require a replacement event to restore into.",
+    );
   }
 
   const next = insertItem(
@@ -2538,6 +2792,7 @@ function restoreCommand(
   event: Item,
   replaceEventId: string | undefined,
   label: string,
+  repairs?: RestoreEventRepair[],
 ): RestoreEventCommand {
   return {
     type: "RestoreEvent",
@@ -2551,6 +2806,7 @@ function restoreCommand(
       itemIndex: location.itemIndex,
       event: cloneItem(event),
       replaceEventId,
+      repairs,
     },
     preconditions: {},
     metadata: {

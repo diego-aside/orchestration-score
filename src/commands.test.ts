@@ -1027,3 +1027,158 @@ test("D41: the demo edit (measure 2 Bb4 -> A4) succeeds, twice in a row", () => 
   );
   assert.equal(session.index.itemsById.size, 30);
 });
+
+function deleteEnvelopeFor(
+  session: DocumentSession,
+  id: string,
+): EditorCommandEnvelope<PublicCommand> {
+  const location = session.findItem(id);
+  assert.ok(location);
+  assert.equal(location.item.kind, "note");
+
+  return publicEnvelope(
+    `delete-${id}`,
+    session.revision,
+    {
+      type: "DeleteEvent",
+      target: { type: "event", eventId: id },
+      parameters: { fillWithRest: true },
+      preconditions: { eventExists: true },
+      metadata: { source: "user", label: "Delete event" },
+    },
+  );
+}
+
+function beamValue(session: DocumentSession, id: string): string | undefined {
+  const location = session.findItem(id);
+  assert.ok(location);
+  assert.equal(location.item.kind, "note");
+  return location.item.beam;
+}
+
+test("DeleteEvent on a beam-begin note strips the partner beam end, and undo restores the group", () => {
+  const session = DocumentSession.fromXML(presentB12XML);
+  assert.deepEqual(validateScore(session.score), []);
+
+  const deleted = session.applyCommand(
+    deleteEnvelopeFor(session, "P1:1:s1:v1:o6:0"),
+  );
+  if (!deleted.ok) {
+    assert.fail(deleted.error.message);
+  }
+
+  assert.equal(beamValue(session, "P1:1:s1:v1:o6:0"), undefined);
+  assert.equal(beamValue(session, "P1:1:s1:v1:o7:0"), undefined);
+  assert.deepEqual(validateScore(session.score), []);
+
+  const undone = session.undo();
+  if (!undone.ok) {
+    assert.fail(undone.error.message);
+  }
+  assert.equal(beamValue(session, "P1:1:s1:v1:o6:0"), "begin");
+  assert.equal(beamValue(session, "P1:1:s1:v1:o7:0"), "end");
+  assert.deepEqual(validateScore(session.score), []);
+
+  const redone = session.redo();
+  if (!redone.ok) {
+    assert.fail(redone.error.message);
+  }
+  assert.equal(beamValue(session, "P1:1:s1:v1:o6:0"), undefined);
+  assert.equal(beamValue(session, "P1:1:s1:v1:o7:0"), undefined);
+  assert.deepEqual(validateScore(session.score), []);
+});
+
+test("DeleteEvent on a beam-end note strips the partner beam begin, and undo restores the group", () => {
+  const session = DocumentSession.fromXML(presentB12XML);
+  assert.deepEqual(validateScore(session.score), []);
+
+  const deleted = session.applyCommand(
+    deleteEnvelopeFor(session, "P1:1:s1:v1:o7:0"),
+  );
+  if (!deleted.ok) {
+    assert.fail(deleted.error.message);
+  }
+
+  assert.equal(beamValue(session, "P1:1:s1:v1:o6:0"), undefined);
+  assert.deepEqual(validateScore(session.score), []);
+
+  const undone = session.undo();
+  if (!undone.ok) {
+    assert.fail(undone.error.message);
+  }
+  assert.equal(beamValue(session, "P1:1:s1:v1:o6:0"), "begin");
+  assert.equal(beamValue(session, "P1:1:s1:v1:o7:0"), "end");
+});
+
+const BEAM_GROUP_XML = `<?xml version="1.0" encoding="UTF-8"?>
+<score-partwise version="4.0">
+  <part-list>
+    <score-part id="P1"><part-name>Piano</part-name></score-part>
+  </part-list>
+  <part id="P1">
+    <measure number="1">
+      <attributes>
+        <divisions>4</divisions>
+        <time><beats>4</beats><beat-type>4</beat-type></time>
+        <clef><sign>G</sign><line>2</line></clef>
+      </attributes>
+      <note><pitch><step>C</step><octave>4</octave></pitch><duration>2</duration><voice>1</voice><type>eighth</type><staff>1</staff><beam number="1">begin</beam></note>
+      <note><pitch><step>D</step><octave>4</octave></pitch><duration>2</duration><voice>1</voice><type>eighth</type><staff>1</staff><beam number="1">continue</beam></note>
+      <note><pitch><step>E</step><octave>4</octave></pitch><duration>2</duration><voice>1</voice><type>eighth</type><staff>1</staff><beam number="1">continue</beam></note>
+      <note><pitch><step>F</step><octave>4</octave></pitch><duration>2</duration><voice>1</voice><type>eighth</type><staff>1</staff><beam number="1">end</beam></note>
+      <note><rest/><duration>8</duration><voice>1</voice><type>half</type><staff>1</staff></note>
+    </measure>
+  </part>
+</score-partwise>
+`;
+
+test("DeleteEvent on a beam-begin note re-anchors a longer group on the next note", () => {
+  const session = DocumentSession.fromXML(BEAM_GROUP_XML);
+  assert.deepEqual(validateScore(session.score), []);
+
+  const deleted = session.applyCommand(
+    deleteEnvelopeFor(session, "P1:1:s1:v1:o0:0"),
+  );
+  if (!deleted.ok) {
+    assert.fail(deleted.error.message);
+  }
+
+  // The first "continue" becomes the new begin; the end stays.
+  assert.equal(beamValue(session, "P1:1:s1:v1:o2:0"), "begin");
+  assert.equal(beamValue(session, "P1:1:s1:v1:o4:0"), "continue");
+  assert.equal(beamValue(session, "P1:1:s1:v1:o6:0"), "end");
+  assert.deepEqual(validateScore(session.score), []);
+
+  const undone = session.undo();
+  if (!undone.ok) {
+    assert.fail(undone.error.message);
+  }
+  assert.equal(beamValue(session, "P1:1:s1:v1:o0:0"), "begin");
+  assert.equal(beamValue(session, "P1:1:s1:v1:o2:0"), "continue");
+  assert.equal(beamValue(session, "P1:1:s1:v1:o4:0"), "continue");
+  assert.equal(beamValue(session, "P1:1:s1:v1:o6:0"), "end");
+  assert.deepEqual(validateScore(session.score), []);
+});
+
+test("DeleteEvent on a beam-continue note needs no repair", () => {
+  const session = DocumentSession.fromXML(BEAM_GROUP_XML);
+  assert.deepEqual(validateScore(session.score), []);
+
+  const deleted = session.applyCommand(
+    deleteEnvelopeFor(session, "P1:1:s1:v1:o2:0"),
+  );
+  if (!deleted.ok) {
+    assert.fail(deleted.error.message);
+  }
+
+  assert.equal(beamValue(session, "P1:1:s1:v1:o0:0"), "begin");
+  assert.equal(beamValue(session, "P1:1:s1:v1:o4:0"), "continue");
+  assert.equal(beamValue(session, "P1:1:s1:v1:o6:0"), "end");
+  assert.deepEqual(validateScore(session.score), []);
+
+  const undone = session.undo();
+  if (!undone.ok) {
+    assert.fail(undone.error.message);
+  }
+  assert.equal(beamValue(session, "P1:1:s1:v1:o2:0"), "continue");
+});

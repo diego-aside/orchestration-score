@@ -540,6 +540,48 @@ export function enterPitch(
     );
   }
 
+  const octave = nearestOctave(
+    normalizedStep,
+    state.lastPitch,
+    state.clef ?? "treble",
+  );
+  const alter = state.pendingAlter ?? 0;
+  return enterPitchAt(
+    session,
+    state,
+    { step: normalizedStep, octave, alter },
+    divisions,
+  );
+}
+
+export interface AbsolutePitch {
+  step: string;
+  octave: number;
+  alter: number;
+}
+
+/*
+ * Enter an exact pitch at the caret: the octave and accidental come
+ * from the caller (the on-screen keyboard), not from the nearest-
+ * octave rule or the pending accidental. The pending accidental is
+ * still cleared on entry, like enterPitch.
+ */
+export function enterPitchAt(
+  session: DocumentSession,
+  state: InputState,
+  pitch: AbsolutePitch,
+  divisions: number,
+): InputResult {
+  if (!DIATONIC_STEPS.includes(
+    pitch.step as (typeof DIATONIC_STEPS)[number],
+  )) {
+    return failure(
+      state,
+      "INVALID_PITCH",
+      `Unsupported pitch step: ${pitch.step}`,
+    );
+  }
+
   let duration: number;
   try {
     duration = durationDivisions(
@@ -555,16 +597,10 @@ export function enterPitch(
     );
   }
 
-  const octave = nearestOctave(
-    normalizedStep,
-    state.lastPitch,
-    state.clef ?? "treble",
-  );
-  const alter = state.pendingAlter ?? 0;
   const note = makePitchedNote(
-    normalizedStep,
-    octave,
-    alter,
+    pitch.step,
+    pitch.octave,
+    pitch.alter,
     duration,
     state,
   );
@@ -592,9 +628,9 @@ export function enterPitch(
         ...state,
         pendingAlter: null,
         lastPitch: {
-          step: normalizedStep,
-          octave,
-          alter,
+          step: pitch.step,
+          octave: pitch.octave,
+          alter: pitch.alter,
         },
         caret: {
           ...state.caret,

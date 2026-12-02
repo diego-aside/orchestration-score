@@ -91,6 +91,10 @@ import {
   createTimelinePanel,
   type TimelinePanelHandle,
 } from "./timeline-panel.ts";
+import {
+  createKeyboardPanel,
+  type KeyboardPanelHandle,
+} from "./keyboard-panel.ts";
 import { scoreToMidi } from "./midi.ts";
 import type { Selection } from "./selection.ts";
 import {
@@ -114,10 +118,12 @@ import {
   deleteEventEnvelope,
   durationDivisions,
   enterPitch,
+  enterPitchAt,
   enterRest,
   isInputKey,
   moveCaret,
   setDuration,
+  type AbsolutePitch,
   type GeometryProvider,
   type InputCaret,
   type InputState,
@@ -1220,6 +1226,61 @@ function applyShellInputKey(key: string): void {
     });
 }
 
+/*
+ * On-screen keyboard: enter the exact clicked pitch at the caret.
+ * The pitch branch of handleInputKey is the template — the only
+ * difference is that the octave and accidental come from the clicked
+ * key (enterPitchAt) instead of the nearest-octave rule.
+ */
+async function applyKeyboardPitch(pitch: AbsolutePitch): Promise<void> {
+  let state = inputState;
+  if (!state) {
+    if (!currentSelection) {
+      log("입력하려면 먼저 음표, 쉼표 또는 마디를 선택하세요.");
+      return;
+    }
+
+    state = createInputStateFromSelection();
+    if (!state) {
+      log("선택에서 입력 커서를 만들 수 없습니다.");
+      return;
+    }
+  }
+
+  const enteredDuration = durationDivisions(
+    state.currentType,
+    state.currentDots,
+    currentDivisions,
+  );
+  const result = enterPitchAt(
+    session,
+    state,
+    pitch,
+    currentDivisions,
+  );
+
+  if (!result.ok) {
+    log(
+      `음표 입력 거부 [${result.error.code}]: ` +
+        result.error.message,
+    );
+    return;
+  }
+
+  inputState = refreshInputClef(
+    correctAdvanceUsingMeasureCapacity(
+      state,
+      result.state,
+      enteredDuration,
+    ),
+  );
+  await renderSession(
+    `음표 입력: ${pitch.step}${
+      pitch.alter === 1 ? "#" : pitch.alter === -1 ? "b" : ""
+    }${pitch.octave}, ${caretDescription(inputState)}`,
+  );
+}
+
 /* D19: event -> its measure; range/measure keep; part/no selection hint. */
 function applySelectMeasure(): void {
   const selection = currentSelection;
@@ -1839,13 +1900,15 @@ type FloatingPanelId =
   | "copilot"
   | "youtube"
   | "navigator"
-  | "timeline";
+  | "timeline"
+  | "keyboard";
 
 let floatingPanels: Partial<Record<FloatingPanelId, FloatingPanelHandle>> =
   {};
 
 let navigatorPanelHandle: NavigatorPanelHandle | null = null;
 let timelinePanelHandle: TimelinePanelHandle | null = null;
+let keyboardPanelHandle: KeyboardPanelHandle | null = null;
 
 function syncPanelToggle(panel: FloatingPanelId, visible: boolean): void {
   const button = document.getElementById(`btn-toggle-${panel}`);
@@ -1955,6 +2018,7 @@ function floatPanelsIfReady(): void {
   const youtubeRow = document.getElementById("youtube-row");
   const navigatorHost = document.createElement("div");
   const timelineHost = document.createElement("div");
+  const keyboardHost = document.createElement("div");
 
   if (!keypad || !inspector || !copilot || !youtubeRow) {
     log("플로팅 패널을 만들 요소를 찾지 못함 — 도크 상태로 계속합니다.");
@@ -2026,7 +2090,7 @@ function floatPanelsIfReady(): void {
       title: "네비게이터",
       content: navigatorHost,
       initialPosition: {
-        x: Math.max(16, vw / 2 - 130),
+        x: 16,
         y: Math.max(120, vh - 220),
       },
       storageKey: "orchestration-score.panel.navigator",
@@ -2043,10 +2107,23 @@ function floatPanelsIfReady(): void {
       storageKey: "orchestration-score.panel.timeline",
       onVisibilityChange: onVisibilityChange("timeline"),
     }),
+    keyboard: createFloatingPanel(document, {
+      id: "keyboard",
+      title: "키보드",
+      content: keyboardHost,
+      initialPosition: {
+        x: Math.max(16, vw / 2 - 280),
+        y: Math.max(120, vh - 290),
+      },
+      storageKey: "orchestration-score.panel.keyboard",
+      onVisibilityChange: onVisibilityChange("keyboard"),
+    }),
   };
 
-  // The timeline needs room for its measure buttons in a few rows.
+  // The timeline needs room for its measure buttons in a few rows,
+  // and the keyboard needs room for two octaves of keys.
   floatingPanels.timeline?.element?.style.setProperty("width", "560px");
+  floatingPanels.keyboard?.element?.style.setProperty("width", "560px");
 
   navigatorPanelHandle = createNavigatorPanel(navigatorHost, {
     onNavigate: (measureNumber) => {
@@ -2065,6 +2142,23 @@ function floatPanelsIfReady(): void {
       osmdHost.focus();
     },
   });
+  keyboardPanelHandle = createKeyboardPanel(keyboardHost, {
+    onKeyPress: (pitch) => {
+      applyKeyboardPitch(pitch)
+        .then(() => {
+          syncShell();
+          osmdHost.focus();
+        })
+        .catch((error) => {
+          log(
+            `입력 처리 오류: ${
+              error instanceof Error ? error.message : String(error)
+            }`,
+          );
+          syncShell();
+        });
+    },
+  });
   refreshNavigatorTimeline();
 
   // A restored or default position can put a tall panel (the keypad
@@ -2079,6 +2173,7 @@ function floatPanelsIfReady(): void {
     floatingPanels.youtube,
     floatingPanels.navigator,
     floatingPanels.timeline,
+    floatingPanels.keyboard,
   ]) {
     const element = panel?.element;
     if (!element) continue;
@@ -2119,6 +2214,7 @@ function floatPanelsIfReady(): void {
   wireToggle("youtube");
   wireToggle("navigator");
   wireToggle("timeline");
+  wireToggle("keyboard");
 
   document.getElementById("btn-score-only")?.addEventListener("click", () => {
     const panels = [
@@ -2128,6 +2224,7 @@ function floatPanelsIfReady(): void {
       floatingPanels.youtube,
       floatingPanels.navigator,
       floatingPanels.timeline,
+      floatingPanels.keyboard,
     ];
     const anyVisible = panels.some((panel) => panel?.isVisible());
     for (const panel of panels) {

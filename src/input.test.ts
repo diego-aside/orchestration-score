@@ -19,6 +19,7 @@ import {
   deleteEventEnvelope,
   durationDivisions,
   enterPitch,
+  enterPitchAt,
   enterRest,
   isInputKey,
   moveCaret,
@@ -444,6 +445,142 @@ test("enterPitch over a same-duration rest advances the caret", () => {
   assert.ok(replacement);
   assert.equal(replacement.item.rest, false);
   assert.equal(replacement.item.step, "C");
+});
+
+test("enterPitchAt enters the exact octave from the caller", () => {
+  const session = newSession();
+  const location = restLocations(session).find(
+    (candidate) =>
+      candidate.item.duration !== undefined &&
+      [96, 48, 24, 12, 6, 3].includes(
+        candidate.item.duration,
+      ),
+  );
+  assert.ok(location);
+
+  const type = typeForDuration(location.item.duration!);
+  const result = enterPitchAt(
+    session,
+    stateAt(location, type),
+    { step: "C", octave: 5, alter: 0 },
+    DIVISIONS,
+  );
+
+  assert.equal(result.ok, true);
+  const replacement = session.findItem(location.id);
+  assert.ok(replacement);
+  assert.equal(replacement.item.rest, false);
+  assert.equal(replacement.item.step, "C");
+  assert.equal(replacement.item.octave, 5);
+  assert.equal(replacement.item.alter ?? 0, 0);
+});
+
+test("enterPitchAt uses the caller accidental, not the pending one", () => {
+  const session = newSession();
+  const location = restLocations(session).find(
+    (candidate) =>
+      candidate.item.duration !== undefined &&
+      [96, 48, 24, 12, 6, 3].includes(
+        candidate.item.duration,
+      ),
+  );
+  assert.ok(location);
+
+  const type = typeForDuration(location.item.duration!);
+  const state = stateAt(location, type);
+  state.pendingAlter = -1;
+  const result = enterPitchAt(
+    session,
+    state,
+    { step: "C", octave: 4, alter: 1 },
+    DIVISIONS,
+  );
+
+  assert.equal(result.ok, true);
+  const replacement = session.findItem(location.id);
+  assert.ok(replacement);
+  assert.equal(replacement.item.alter, 1);
+  assert.equal(result.state.pendingAlter, null);
+  assert.deepEqual(result.state.lastPitch, {
+    step: "C",
+    octave: 4,
+    alter: 1,
+  });
+});
+
+test("enterPitchAt rejects an unknown step", () => {
+  const session = newSession();
+  const location = restLocations(session)[0];
+  assert.ok(location);
+
+  const result = enterPitchAt(
+    session,
+    stateAt(location, "quarter"),
+    { step: "H", octave: 4, alter: 0 },
+    DIVISIONS,
+  );
+
+  assert.equal(result.ok, false);
+  assert.equal(result.error.code, "INVALID_PITCH");
+});
+
+test("enterPitchAt on a beam-begin note succeeds and strips the partner beam", () => {
+  const session = DocumentSession.fromXML(
+    readFileSync(
+      fileURLToPath(
+        new URL("../public/present-b1-2.musicxml", import.meta.url),
+      ),
+      "utf8",
+    ),
+  );
+  const location = session.findItem("P1:1:s1:v1:o6:0");
+  assert.ok(location);
+  assert.equal(location.item.beam, "begin");
+
+  const state: InputState = {
+    caret: {
+      partId: "P1",
+      measureNumber: "1",
+      staff: 1,
+      voice: 1,
+      onset: 6,
+      duration: 1,
+      dots: 0,
+    },
+    currentType: "eighth",
+    currentDots: 0,
+    pendingAlter: null,
+    lastPitch: null,
+    caretAtEnd: false,
+    clef: "treble",
+  };
+  const result = enterPitchAt(
+    session,
+    state,
+    { step: "D", octave: 5, alter: 0 },
+    2,
+  );
+
+  assert.equal(result.ok, true);
+  const replacement = session.findItem("P1:1:s1:v1:o6:0");
+  assert.ok(replacement);
+  assert.equal(replacement.item.step, "D");
+  assert.equal(replacement.item.beam, undefined);
+  const partner = session.findItem("P1:1:s1:v1:o7:0");
+  assert.ok(partner);
+  assert.equal(partner.item.beam, undefined);
+  assert.deepEqual(session.validate(), []);
+
+  const undone = session.undo();
+  assert.equal(undone.ok, true);
+  assert.equal(
+    session.findItem("P1:1:s1:v1:o6:0")?.item.beam,
+    "begin",
+  );
+  assert.equal(
+    session.findItem("P1:1:s1:v1:o7:0")?.item.beam,
+    "end",
+  );
 });
 
 test("enterPitch replaces a same-duration plain note", () => {

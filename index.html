@@ -825,6 +825,73 @@
       color: var(--accent-ink);
     }
 
+    /* On-screen keyboard: two octaves, white keys in a row, black
+       keys overlaid at the white-key boundaries. */
+    .kb-octave-row {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      padding: 6px 6px 0;
+    }
+
+    .kb-octave-row button {
+      min-height: 0;
+      padding: 2px 8px;
+      font-size: 11px;
+    }
+
+    .kb-range-label {
+      margin: 0 0 0 auto;
+      padding: 0;
+      font-size: 11px;
+      color: var(--ink-soft);
+    }
+
+    .kb-keyboard {
+      position: relative;
+      display: flex;
+      height: 120px;
+      padding: 6px;
+    }
+
+    .kb-white {
+      flex: 1;
+      min-width: 0;
+      min-height: 0;
+      padding: 0 0 4px;
+      display: flex;
+      align-items: flex-end;
+      justify-content: center;
+      border: 1px solid var(--chrome-line);
+      border-radius: 0 0 3px 3px;
+      background: #fff;
+      color: var(--ink);
+      font-size: 10px;
+      cursor: pointer;
+    }
+
+    .kb-white:active { background: var(--accent-tint); }
+
+    .kb-black {
+      position: absolute;
+      top: 6px;
+      height: 72px;
+      min-height: 0;
+      padding: 0 0 4px;
+      display: flex;
+      align-items: flex-end;
+      justify-content: center;
+      border: 1px solid #111;
+      border-radius: 0 0 3px 3px;
+      background: #222;
+      color: #fff;
+      font-size: 10px;
+      cursor: pointer;
+      z-index: 1;
+    }
+
+    .kb-black:active { background: var(--accent); }
+
     /* Panels are floating: the dock containers are empty. */
     body.floating-panels .right-dock { display: none; }
 
@@ -1056,6 +1123,7 @@
       <button id="btn-toggle-youtube" class="toolbar-toggle" type="button" aria-pressed="true">유튜브 초안</button>
       <button id="btn-toggle-navigator" class="toolbar-toggle" type="button" aria-pressed="true">네비게이터</button>
       <button id="btn-toggle-timeline" class="toolbar-toggle" type="button" aria-pressed="true">타임라인</button>
+      <button id="btn-toggle-keyboard" class="toolbar-toggle" type="button" aria-pressed="true">키보드</button>
       <button id="btn-score-only" type="button">악보만 보기</button>
     </div>
 
