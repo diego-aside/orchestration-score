@@ -595,16 +595,33 @@ export function navigateSelection(
   }
 
   if (key === "ArrowLeft" || key === "ArrowRight") {
-    const position = index.documentOrder.indexOf(current.id);
     const delta = key === "ArrowLeft" ? -1 : 1;
-    const nextPosition = clamp(
-      position + delta,
+    let nextPosition = clamp(
+      index.documentOrder.indexOf(current.id) + delta,
       0,
       index.documentOrder.length - 1,
     );
-    const next = index.itemById.get(
-      index.documentOrder[nextPosition],
-    );
+    let next = index.itemById.get(index.documentOrder[nextPosition]);
+
+    // Every member of a chord group maps to the same chord selection,
+    // so one step at a time never leaves the group: the anchor stays
+    // the group head and the next step lands on a member again. Keep
+    // walking until the selection actually changes (or the end).
+    while (next && sameSelection(selectionForItem(next), selection)) {
+      if (
+        nextPosition === 0 ||
+        nextPosition === index.documentOrder.length - 1
+      ) {
+        break;
+      }
+      nextPosition = clamp(
+        nextPosition + delta,
+        0,
+        index.documentOrder.length - 1,
+      );
+      next = index.itemById.get(index.documentOrder[nextPosition]);
+    }
+
     return next ? selectionForItem(next) : selection;
   }
 
@@ -794,6 +811,52 @@ function selectionForItem(item: HitTestItem): Selection {
   }
 
   return { type: "note", target: item.id };
+}
+
+function sameSelection(
+  left: Selection | null,
+  right: Selection | null,
+): boolean {
+  if (left === right) return true;
+  if (!left || !right || left.type !== right.type) return false;
+
+  if (
+    left.type === "note" ||
+    left.type === "chord" ||
+    left.type === "rest"
+  ) {
+    return (
+      left.target ===
+      (right as { target: string }).target
+    );
+  }
+
+  if (left.type === "measure") {
+    return (
+      left.partId === (right as { partId: string }).partId &&
+      left.measureNumber ===
+        (right as { measureNumber: string }).measureNumber
+    );
+  }
+
+  if (left.type === "range") {
+    const other = right as {
+      partId: string;
+      startMeasureNumber: string;
+      endMeasureNumber: string;
+      staff: number;
+      voice: number;
+    };
+    return (
+      left.partId === other.partId &&
+      left.startMeasureNumber === other.startMeasureNumber &&
+      left.endMeasureNumber === other.endMeasureNumber &&
+      left.staff === other.staff &&
+      left.voice === other.voice
+    );
+  }
+
+  return false;
 }
 
 function measureSelection(

@@ -1002,6 +1002,38 @@ function deleteEnvelope(
   };
 }
 
+/*
+ * Standalone delete (keypad Delete button): the same envelope as the
+ * replacement flow, but labelled as a delete. Chord members go through
+ * the same envelope with fillWithRest false (D14 pattern); the caller
+ * builds one envelope per member with a distinct sequence.
+ */
+export function deleteEventEnvelope(
+  revision: number,
+  state: InputState,
+  location: DocumentItemLocation,
+  fillWithRest: boolean,
+  sequence = 0,
+): EditorCommandEnvelope<DeleteEventCommand> {
+  const envelope = deleteEnvelope(
+    revision,
+    state,
+    location,
+    sequence,
+    fillWithRest,
+  );
+  return {
+    ...envelope,
+    command: {
+      ...envelope.command,
+      metadata: {
+        ...envelope.command.metadata,
+        label: "Delete event",
+      },
+    },
+  };
+}
+
 function inputCommandId(
   revision: number,
   state: InputState,

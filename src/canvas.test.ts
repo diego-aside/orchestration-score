@@ -445,6 +445,59 @@ test("ArrowRight and ArrowLeft follow document order", () => {
   );
 });
 
+test("ArrowRight steps past a chord group to the next event", () => {
+  const { index } = fixture();
+  const chord = item(
+    index,
+    (candidate) =>
+      candidate.measureNumber === "1" &&
+      candidate.staff === 1 &&
+      candidate.voice === 1 &&
+      candidate.onset === 0,
+  );
+  const rest = item(
+    index,
+    (candidate) =>
+      candidate.kind === "rest" && candidate.measureNumber === "1",
+  );
+
+  // Every member of the group maps to the same chord selection, so a
+  // single step must not stop on a member again.
+  const movedRight = navigateSelection(
+    index,
+    { type: "chord", target: chord.chordIds[0] },
+    "ArrowRight",
+  );
+  assert.deepEqual(movedRight, { type: "rest", target: rest.id });
+});
+
+test("ArrowLeft steps back from a rest onto a chord group", () => {
+  const { index } = fixture();
+  const chord = item(
+    index,
+    (candidate) =>
+      candidate.measureNumber === "1" &&
+      candidate.staff === 1 &&
+      candidate.voice === 1 &&
+      candidate.onset === 0,
+  );
+  const rest = item(
+    index,
+    (candidate) =>
+      candidate.kind === "rest" && candidate.measureNumber === "1",
+  );
+
+  const movedLeft = navigateSelection(
+    index,
+    { type: "rest", target: rest.id },
+    "ArrowLeft",
+  );
+  assert.deepEqual(movedLeft, {
+    type: "chord",
+    target: chord.chordIds[0],
+  });
+});
+
 test("ArrowDown moves to the next lane at the same onset", () => {
   const { index } = fixture();
   const upper = item(

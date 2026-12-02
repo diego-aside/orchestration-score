@@ -58,6 +58,7 @@ export const SHELL_CLASSES = {
   panelHidden: "sh-panel-hidden",
   keypad: "sh-keypad",
   keypadGrid: "sh-keypad-grid",
+  keypadRow: "sh-keypad-row",
   keypadButton: "sh-keypad-button",
   inspector: "sh-inspector",
   inspectorEmpty: "sh-inspector-empty",
@@ -81,6 +82,8 @@ export interface ShellState {
     currentType: NoteType;
     currentDots: 0 | 1 | 2;
     pendingAlter: number | null;
+    voice: number;
+    voiceAll: boolean;
   };
   panels: {
     keypadVisible: boolean;
@@ -98,6 +101,8 @@ export function createInitialShellState(): ShellState {
       currentType: "quarter",
       currentDots: 0,
       pendingAlter: null,
+      voice: 1,
+      voiceAll: false,
     },
     panels: {
       keypadVisible: true,
@@ -350,7 +355,12 @@ export type KeypadAction =
   | "inputSharp"
   | "inputFlat"
   | "inputNatural"
-  | "inputRest";
+  | "inputRest"
+  | "editDelete"
+  | "editUndo"
+  | "editRedo"
+  | `inputVoice:${1 | 2 | 3 | 4}`
+  | "inputVoiceAll";
 
 export interface KeypadButton {
   id: string;
@@ -438,14 +448,75 @@ export function keypadButtons(): KeypadButton[] {
   return KEYPAD_BUTTONS.map((button) => ({ ...button }));
 }
 
+/*
+ * Sibelius keypad top row: delete the selected event, undo, redo.
+ * These are shell actions, not input keys — they have no key binding,
+ * so their key is "" and main.ts dispatches them by action.
+ */
+export const KEYPAD_EDIT_BUTTONS: readonly KeypadButton[] = [
+  { id: "keypad-delete", label: "Delete", key: "", action: "editDelete" },
+  { id: "keypad-undo", label: "Undo", key: "", action: "editUndo" },
+  { id: "keypad-redo", label: "Redo", key: "", action: "editRedo" },
+] as const;
+
+/*
+ * Sibelius keypad bottom row: the voice the next note goes into.
+ * 1-4 pin the input voice; All follows the selected note's voice
+ * (main.ts recomputes the caret voice from the selection).
+ */
+export const KEYPAD_VOICE_BUTTONS: readonly KeypadButton[] = [
+  { id: "keypad-voice-1", label: "1", key: "", action: "inputVoice:1" },
+  { id: "keypad-voice-2", label: "2", key: "", action: "inputVoice:2" },
+  { id: "keypad-voice-3", label: "3", key: "", action: "inputVoice:3" },
+  { id: "keypad-voice-4", label: "4", key: "", action: "inputVoice:4" },
+  { id: "keypad-voice-all", label: "All", key: "", action: "inputVoiceAll" },
+] as const;
+
+export function findKeypadButton(
+  buttonId: string,
+): KeypadButton | undefined {
+  return (
+    KEYPAD_BUTTONS.find((button) => button.id === buttonId) ??
+    KEYPAD_EDIT_BUTTONS.find((button) => button.id === buttonId) ??
+    KEYPAD_VOICE_BUTTONS.find((button) => button.id === buttonId)
+  );
+}
+
 export function applyKeypadAction(
   state: ShellState,
   buttonId: string,
 ): ShellState {
-  const button = KEYPAD_BUTTONS.find(
-    (candidate) => candidate.id === buttonId,
-  );
+  const button = findKeypadButton(buttonId);
   if (!button) return state;
+
+  // Edit buttons act through main.ts (delete/undo/redo) — no keypad
+  // state changes.
+  if (
+    button.action === "editDelete" ||
+    button.action === "editUndo" ||
+    button.action === "editRedo"
+  ) {
+    return state;
+  }
+
+  // Voice buttons pin the input voice; All follows the selection.
+  if (button.action === "inputVoiceAll") {
+    return withKeypad(state, {
+      ...state.keypad,
+      voiceAll: true,
+    });
+  }
+  if (button.action.startsWith("inputVoice:")) {
+    const voice = Number(button.action.slice("inputVoice:".length));
+    if (voice >= 1 && voice <= 4) {
+      return withKeypad(state, {
+        ...state.keypad,
+        voice,
+        voiceAll: false,
+      });
+    }
+    return state;
+  }
 
   const inputState = shellInputState(state);
   const action = actionForKey(button.key, inputState);
@@ -457,6 +528,8 @@ export function applyKeypadAction(
           currentType: action.type,
           currentDots: 0,
           pendingAlter: state.keypad.pendingAlter,
+          voice: state.keypad.voice,
+          voiceAll: state.keypad.voiceAll,
         });
       }
 
@@ -464,6 +537,8 @@ export function applyKeypadAction(
         currentType: state.keypad.currentType,
         currentDots: normalizeDots(action.dots),
         pendingAlter: state.keypad.pendingAlter,
+        voice: state.keypad.voice,
+        voiceAll: state.keypad.voiceAll,
       });
 
     case "alter":
@@ -500,6 +575,12 @@ export function keypadActiveButtonIds(
   } else if (state.keypad.pendingAlter === 0) {
     active.push("keypad-natural");
   }
+
+  active.push(
+    state.keypad.voiceAll
+      ? "keypad-voice-all"
+      : `keypad-voice-${state.keypad.voice}`,
+  );
 
   return active;
 }
@@ -1136,7 +1217,9 @@ export interface ShellHandle {
 interface ShellDom {
   ribbonTabs: HTMLElement;
   ribbonContent: HTMLElement;
+  keypadEditRow: HTMLElement;
   keypadGrid: HTMLElement;
+  keypadVoiceRow: HTMLElement;
   keypadToggle: HTMLButtonElement;
   inspectorBody: HTMLElement;
   inspectorToggle: HTMLButtonElement;
@@ -1287,35 +1370,46 @@ export function createShell(
       String(visible),
     );
 
-    replaceChildren(dom.keypadGrid);
+    const renderKeypadButtons = (
+      container: HTMLElement,
+      buttons: readonly KeypadButton[],
+      active: Set<string>,
+    ): void => {
+      replaceChildren(container);
+      for (const button of buttons) {
+        const buttonElement = makeButton(
+          button.label,
+          SHELL_CLASSES.keypadButton,
+        );
+        buttonElement.dataset.keypadId = button.id;
+        buttonElement.dataset.action = button.action;
+        buttonElement.title =
+          button.key === " "
+            ? `${button.label} (Space)`
+            : button.key
+              ? `${button.label} (${button.key})`
+              : button.label;
+        buttonElement.classList.toggle(
+          SHELL_CLASSES.buttonActive,
+          active.has(button.id),
+        );
+        buttonElement.setAttribute(
+          "aria-pressed",
+          String(active.has(button.id)),
+        );
+
+        listen(buttonElement, "click", () => {
+          callbacks.onKeypad(button.id);
+        }, disposers);
+
+        container.appendChild(buttonElement);
+      }
+    };
+
     const active = new Set(keypadActiveButtonIds(state));
-
-    for (const button of KEYPAD_BUTTONS) {
-      const buttonElement = makeButton(
-        button.label,
-        SHELL_CLASSES.keypadButton,
-      );
-      buttonElement.dataset.keypadId = button.id;
-      buttonElement.dataset.action = button.action;
-      buttonElement.title =
-        button.key === " "
-          ? `${button.label} (Space)`
-          : `${button.label} (${button.key})`;
-      buttonElement.classList.toggle(
-        SHELL_CLASSES.buttonActive,
-        active.has(button.id),
-      );
-      buttonElement.setAttribute(
-        "aria-pressed",
-        String(active.has(button.id)),
-      );
-
-      listen(buttonElement, "click", () => {
-        callbacks.onKeypad(button.id);
-      }, disposers);
-
-      dom.keypadGrid.appendChild(buttonElement);
-    }
+    renderKeypadButtons(dom.keypadEditRow, KEYPAD_EDIT_BUTTONS, active);
+    renderKeypadButtons(dom.keypadGrid, KEYPAD_BUTTONS, active);
+    renderKeypadButtons(dom.keypadVoiceRow, KEYPAD_VOICE_BUTTONS, active);
   };
 
   const renderInspector = (): void => {
@@ -1463,11 +1557,24 @@ function buildShellDom(hosts: ShellHosts): ShellDom {
   const keypadHeader = panelHeader("Keypad");
   const keypadToggle = panelToggle("Hide", "keypad");
   keypadHeader.appendChild(keypadToggle);
+  const keypadEditRow = element(
+    "div",
+    SHELL_CLASSES.keypadRow,
+  );
   const keypadGrid = element(
     "div",
     SHELL_CLASSES.keypadGrid,
   );
-  hosts.keypad.append(keypadHeader, keypadGrid);
+  const keypadVoiceRow = element(
+    "div",
+    SHELL_CLASSES.keypadRow,
+  );
+  hosts.keypad.append(
+    keypadHeader,
+    keypadEditRow,
+    keypadGrid,
+    keypadVoiceRow,
+  );
 
   const inspectorHeader = panelHeader("Inspector");
   const inspectorToggle = panelToggle(
@@ -1484,7 +1591,9 @@ function buildShellDom(hosts: ShellHosts): ShellDom {
   return {
     ribbonTabs: ribbonTabsElement,
     ribbonContent,
+    keypadEditRow,
     keypadGrid,
+    keypadVoiceRow,
     keypadToggle,
     inspectorBody,
     inspectorToggle,
@@ -1715,6 +1824,8 @@ function cloneShellState(state: ShellState): ShellState {
       currentType: state.keypad.currentType,
       currentDots: state.keypad.currentDots,
       pendingAlter: state.keypad.pendingAlter,
+      voice: state.keypad.voice,
+      voiceAll: state.keypad.voiceAll,
     },
     panels: {
       keypadVisible: state.panels.keypadVisible,

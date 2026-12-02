@@ -7,7 +7,7 @@ import {
   type Score,
 } from "./musicxml.ts";
 import { abcToModel, modelToABC, ABCError } from "./abc.ts";
-import { DocumentSession } from "./document.ts";
+import { DocumentSession, type DocumentItemLocation } from "./document.ts";
 import {
   createAgentSession,
   handle as handleAgent,
@@ -19,12 +19,14 @@ import type {
   EditorCommandEnvelope,
   SetAccidentalCommand,
   SetPitchCommand,
+  Transaction,
 } from "./commands.ts";
 import {
   applyKeypadAction,
   buildStatusSegments,
   createInitialShellState,
   createShell,
+  findKeypadButton,
   keypadButtons,
   type InspectorEditValue,
   type RibbonAction,
@@ -76,6 +78,10 @@ import {
   createYoutubePanel,
   type YoutubePanelHandle,
 } from "./youtube-panel.ts";
+import {
+  createFloatingPanel,
+  type FloatingPanelHandle,
+} from "./panels.ts";
 import { scoreToMidi } from "./midi.ts";
 import type { Selection } from "./selection.ts";
 import {
@@ -96,6 +102,7 @@ import {
   actionForKey,
   caretFromPoint,
   caretFromSelection,
+  deleteEventEnvelope,
   durationDivisions,
   enterPitch,
   enterRest,
@@ -345,6 +352,8 @@ function syncShell(): void {
                 ? 2
                 : 0,
           pendingAlter: inputState.pendingAlter,
+          voice: inputState.caret.voice,
+          voiceAll: shellState.keypad.voiceAll,
         }
       : shellState.keypad,
     inspector: { selection: currentSelection },
@@ -1433,16 +1442,312 @@ function dispatchShellAction(action: RibbonAction): void {
 }
 
 function handleShellKeypad(buttonId: string): void {
-  const button = keypadButtons().find(
-    (candidate) => candidate.id === buttonId,
-  );
+  const button = findKeypadButton(buttonId);
   if (!button) {
     log(`키패드 버튼을 찾을 수 없습니다: ${buttonId}`);
     return;
   }
 
   shellState = applyKeypadAction(shellState, buttonId);
+
+  if (button.action === "editDelete") {
+    void applyDeleteSelection();
+    osmdHost.focus();
+    return;
+  }
+
+  if (button.action === "editUndo") {
+    void doUndo();
+    osmdHost.focus();
+    return;
+  }
+
+  if (button.action === "editRedo") {
+    void doRedo();
+    osmdHost.focus();
+    return;
+  }
+
+  if (
+    button.action === "inputVoiceAll" ||
+    button.action.startsWith("inputVoice:")
+  ) {
+    applyKeypadVoice(button.action);
+    osmdHost.focus();
+    return;
+  }
+
   applyShellInputKey(button.key);
+  osmdHost.focus();
+}
+
+/*
+ * Keypad voice row: 1-4 pin the input voice; All follows the selected
+ * note's voice. Without a caret the shell state already records the
+ * choice and the next caret mirrors its own voice.
+ */
+function applyKeypadVoice(action: string): void {
+  if (!inputState) {
+    syncShell();
+    return;
+  }
+
+  if (action === "inputVoiceAll") {
+    if (currentSelection) {
+      const caret = caretFromSelection(
+        currentSelection,
+        session.index,
+        currentDivisions,
+      );
+      if (caret) {
+        inputState = {
+          ...inputState,
+          caret: { ...inputState.caret, voice: caret.voice },
+        };
+      }
+    }
+  } else {
+    const voice = Number(action.slice("inputVoice:".length));
+    if (voice >= 1 && voice <= 4) {
+      inputState = {
+        ...inputState,
+        caret: { ...inputState.caret, voice },
+      };
+    }
+  }
+
+  syncShell();
+}
+
+interface SlurTag {
+  type: "start" | "stop";
+  number: string;
+}
+
+function slurTags(rawXml: string | undefined): SlurTag[] {
+  if (!rawXml) return [];
+  const tags: SlurTag[] = [];
+  for (const match of rawXml.matchAll(
+    /<slur\s+type="(start|stop)"(?:\s+number="(\d+)")?[^>]*\/>/g,
+  )) {
+    tags.push({
+      type: match[1] as "start" | "stop",
+      number: match[2] ?? "1",
+    });
+  }
+  return tags;
+}
+
+/*
+ * The validator pairs a slur start with a later stop (same part, staff,
+ * voice, number). A deleted endpoint whose partner survives leaves an
+ * unmatched slur, which the command validation rejects — so the delete
+ * refuses up front with a plain reason.
+ */
+function slurPartnerSurvives(
+  target: DocumentItemLocation,
+  tag: SlurTag,
+  deletedIds: Set<string>,
+): boolean {
+  const partnerType = tag.type === "start" ? "stop" : "start";
+  const lane: DocumentItemLocation[] = [];
+  for (const other of session.index.itemsById.values()) {
+    if (
+      other.idParts.partId === target.idParts.partId &&
+      other.idParts.staff === target.idParts.staff &&
+      other.idParts.voice === target.idParts.voice
+    ) {
+      lane.push(other);
+    }
+  }
+  const targetIndex = lane.findIndex((item) => item.id === target.id);
+  if (targetIndex < 0) return false;
+
+  const candidates =
+    tag.type === "start"
+      ? lane.slice(targetIndex + 1)
+      : lane.slice(0, targetIndex);
+  return candidates.some(
+    (item) =>
+      !deletedIds.has(item.id) &&
+      item.item.kind === "note" &&
+      slurTags(item.item.rawXml).some(
+        (candidate) =>
+          candidate.type === partnerType &&
+          candidate.number === tag.number,
+      ),
+  );
+}
+
+/*
+ * Keypad Delete: replace the selected event with an equal-duration rest.
+ * A chord needs the D14 pattern — the head becomes a rest and each
+ * member is removed — so the whole chord goes in one transaction.
+ */
+async function applyDeleteSelection(): Promise<void> {
+  const selection = currentSelection;
+  if (
+    !selection ||
+    (selection.type !== "note" &&
+      selection.type !== "chord" &&
+      selection.type !== "rest")
+  ) {
+    log("지우기: 먼저 지울 음표나 쉼표를 선택하세요.");
+    return;
+  }
+
+  const location = session.findItem(selection.target);
+  if (!location) {
+    log("지우기: 선택된 항목이 현재 문서에 없음");
+    return;
+  }
+
+  if (location.item.kind === "note" && location.item.rest) {
+    log("지우기: 쉼표는 지울 수 없습니다. 음표를 입력해 바꾸세요.");
+    return;
+  }
+
+  const state = inputState ?? createInputStateFromSelection();
+  if (!state) {
+    log("지우기: 입력 커서를 만들 수 없습니다.");
+    return;
+  }
+
+  // The chord at a slot is the duration-bearing notes there. The
+  // selection target is the first item at the onset, which can be a
+  // grace note (present-b1-2 m1: the grace A3 precedes the main A3
+  // chord, and the grace A3 carries a slur start whose stop is on the
+  // grace C4). Grace notes at the same onset are a separate ornament:
+  // they stay, so the head is the first non-grace note at the slot.
+  // A slot with only grace notes falls back to the target itself.
+  const slotItems = Array.from(
+    session.index.itemsById.values(),
+  ).filter(
+    (other) =>
+      other.idParts.partId === location.idParts.partId &&
+      other.idParts.measureNumber === location.idParts.measureNumber &&
+      other.idParts.staff === location.idParts.staff &&
+      other.idParts.voice === location.idParts.voice &&
+      other.idParts.onset === location.idParts.onset &&
+      other.item.kind === "note",
+  );
+
+  let headLocation = location;
+  if (selection.type === "chord") {
+    const nonGraceHead = slotItems.find(
+      (other) =>
+        !other.item.rest &&
+        other.item.grace !== true &&
+        other.item.chord !== true,
+    );
+    if (nonGraceHead) headLocation = nonGraceHead;
+  }
+
+  // Grace notes carry no duration, so they are removed outright;
+  // a duration-bearing event becomes an equal-duration rest.
+  const isGrace =
+    headLocation.item.kind === "note" &&
+    headLocation.item.grace === true;
+  const headEnvelope = deleteEventEnvelope(
+    session.revision,
+    state,
+    headLocation,
+    !isGrace,
+    0,
+  );
+
+  // Chord members share the head's slot and grace-ness. A
+  // duration-bearing chord keeps the D14 order — the head becomes a
+  // rest first, then the members go. A grace chord has no rest to hold
+  // the slot, so the members go first and the head last; head-first
+  // would leave a member without a head and the transaction fails at
+  // command 0. Members go out in descending ordinal order: removing
+  // an earlier member shifts the ordinals of the later ones and their
+  // pre-built envelope ids stop resolving.
+  const memberEnvelopes: EditorCommandEnvelope[] = [];
+  const memberLocations: DocumentItemLocation[] = [];
+  if (selection.type === "chord") {
+    const members: Array<{
+      location: DocumentItemLocation;
+      ordinal: number;
+    }> = [];
+    for (const other of slotItems) {
+      if (other.id === headLocation.id) continue;
+      if (
+        other.item.chord &&
+        (other.item.grace === true) === isGrace
+      ) {
+        members.push({
+          location: other,
+          ordinal: Number(other.id.split(":").pop() ?? 0),
+        });
+      }
+    }
+    members.sort((a, b) => b.ordinal - a.ordinal);
+    let sequence = 1;
+    for (const member of members) {
+      memberLocations.push(member.location);
+      memberEnvelopes.push(
+        deleteEventEnvelope(
+          session.revision,
+          state,
+          member.location,
+          false,
+          sequence,
+        ),
+      );
+      sequence += 1;
+    }
+  }
+
+  // A slur endpoint cannot go alone: deleting the main A3 below would
+  // orphan the slur start on the grace A3 (present-b1-2 m1), and the
+  // command is rejected for the invalid score it leaves behind. Refuse
+  // with a plain reason instead of the generic validation failure.
+  const deletedIds = new Set([
+    headLocation.id,
+    ...memberLocations.map((member) => member.id),
+  ]);
+  const deletedTargets = [headLocation, ...memberLocations];
+  for (const target of deletedTargets) {
+    if (target.item.kind !== "note") continue;
+    for (const tag of slurTags(target.item.rawXml)) {
+      if (slurPartnerSurvives(target, tag, deletedIds)) {
+        log("지우기: 이 음표는 이음줄(슬러)로 연결돼 있어 지울 수 없습니다.");
+        return;
+      }
+    }
+  }
+
+  const envelopes = isGrace
+    ? [...memberEnvelopes, headEnvelope]
+    : [headEnvelope, ...memberEnvelopes];
+
+  const result =
+    envelopes.length === 1
+      ? session.applyCommand(envelopes[0])
+      : session.applyTransaction({
+          id: `delete-chord:${headEnvelope.id}`,
+          baseRevision: session.revision,
+          commands: envelopes,
+          metadata: { source: "user", label: "Delete chord" },
+        } satisfies Transaction);
+
+  if (!result.ok) {
+    log(`지우기 실패 [${result.error.code}]: ${result.error.message}`);
+    return;
+  }
+
+  setSelection(null);
+  inputState = null;
+
+  try {
+    await renderSession("지우기");
+  } catch (error) {
+    log(`지우기 후 렌더 오류: ${error}`);
+    return;
+  }
+
   osmdHost.focus();
 }
 
@@ -1471,6 +1776,21 @@ function createShellIfReady(): void {
         osmdHost.focus();
       },
       onPanelToggle: (panel, visible) => {
+        // The panel header Hide/Show button: when the panel floats,
+        // the floating panel owns visibility — delegate to it and let
+        // its onVisibilityChange sync the shell state and toolbar.
+        const floating =
+          panel === "keypad"
+            ? floatingPanels.keypad
+            : panel === "inspector"
+              ? floatingPanels.inspector
+              : undefined;
+        if (floating) {
+          if (visible) floating.show();
+          else floating.hide();
+          osmdHost.focus();
+          return;
+        }
         shellState = {
           ...shellState,
           panels: {
@@ -1492,6 +1812,163 @@ function createShellIfReady(): void {
   );
   syncShell();
   log("셸 마운트 완료: 리본·키패드·인스펙터·상태 표시줄");
+}
+
+/*
+ * Floating panels (Sibelius-style popups): the docked keypad, inspector,
+ * copilot and YouTube panels become draggable popups. The floating panel
+ * owns visibility; its onVisibilityChange keeps the shell state and the
+ * toolbar toggles in sync, so the shell header Hide/Show, the floating
+ * panel close button and the toolbar toggles all agree.
+ */
+type FloatingPanelId = "keypad" | "inspector" | "copilot" | "youtube";
+
+let floatingPanels: Partial<Record<FloatingPanelId, FloatingPanelHandle>> =
+  {};
+
+function syncPanelToggle(panel: FloatingPanelId, visible: boolean): void {
+  const button = document.getElementById(`btn-toggle-${panel}`);
+  button?.setAttribute("aria-pressed", String(visible));
+}
+
+function floatPanelsIfReady(): void {
+  const keypad = document.getElementById("shell-keypad");
+  const inspector = document.getElementById("shell-inspector");
+  const copilot = document.getElementById("copilot-panel");
+  const youtubeRow = document.getElementById("youtube-row");
+
+  if (!keypad || !inspector || !copilot || !youtubeRow) {
+    log("플로팅 패널을 만들 요소를 찾지 못함 — 도크 상태로 계속합니다.");
+    return;
+  }
+
+  const vw = window.innerWidth;
+  const vh = window.innerHeight;
+  const onVisibilityChange =
+    (panel: FloatingPanelId) => (visible: boolean) => {
+      if (panel === "keypad" || panel === "inspector") {
+        shellState = {
+          ...shellState,
+          panels: {
+            ...shellState.panels,
+            keypadVisible:
+              panel === "keypad"
+                ? visible
+                : shellState.panels.keypadVisible,
+            inspectorVisible:
+              panel === "inspector"
+                ? visible
+                : shellState.panels.inspectorVisible,
+          },
+        };
+        syncShell();
+      }
+      syncPanelToggle(panel, visible);
+    };
+
+  floatingPanels = {
+    keypad: createFloatingPanel(document, {
+      id: "keypad",
+      title: "키패드",
+      content: keypad,
+      initialPosition: {
+        x: Math.max(16, vw - 260),
+        y: Math.max(120, vh - 380),
+      },
+      storageKey: "orchestration-score.panel.keypad",
+      onVisibilityChange: onVisibilityChange("keypad"),
+    }),
+    inspector: createFloatingPanel(document, {
+      id: "inspector",
+      title: "인스펙터",
+      content: inspector,
+      initialPosition: { x: Math.max(16, vw - 360), y: 120 },
+      storageKey: "orchestration-score.panel.inspector",
+      onVisibilityChange: onVisibilityChange("inspector"),
+    }),
+    copilot: createFloatingPanel(document, {
+      id: "copilot",
+      title: "AI 코파일럿",
+      content: copilot,
+      initialPosition: { x: 16, y: 120 },
+      storageKey: "orchestration-score.panel.copilot",
+      onVisibilityChange: onVisibilityChange("copilot"),
+    }),
+    youtube: createFloatingPanel(document, {
+      id: "youtube",
+      title: "유튜브 초안",
+      content: youtubeRow,
+      initialPosition: { x: 16, y: 460 },
+      storageKey: "orchestration-score.panel.youtube",
+      onVisibilityChange: onVisibilityChange("youtube"),
+    }),
+  };
+
+  // A restored or default position can put a tall panel (the keypad
+  // with its edit and voice rows) partly below the viewport, leaving
+  // its bottom row unreachable. Fit every panel fully on screen at
+  // load; dragging during the session still only guarantees the
+  // header stays visible (panels.ts clamp).
+  for (const panel of [
+    floatingPanels.keypad,
+    floatingPanels.inspector,
+    floatingPanels.copilot,
+    floatingPanels.youtube,
+  ]) {
+    const element = panel?.element;
+    if (!element) continue;
+    const rect = element.getBoundingClientRect();
+    const x = Math.min(
+      rect.left,
+      Math.max(8, window.innerWidth - rect.width - 8),
+    );
+    const y = Math.min(
+      rect.top,
+      Math.max(8, window.innerHeight - rect.height - 8),
+    );
+    element.style.left = `${Math.max(8, x)}px`;
+    element.style.top = `${Math.max(8, y)}px`;
+  }
+
+  // The dock containers are empty now; hide them so the score fills the
+  // freed space.
+  document.body.classList.add("floating-panels");
+
+  // Toolbar toggles reflect the stored visibility (a panel may start
+  // hidden from a previous session).
+  (Object.keys(floatingPanels) as FloatingPanelId[]).forEach((panel) => {
+    syncPanelToggle(panel, floatingPanels[panel]?.isVisible() ?? true);
+  });
+
+  const wireToggle = (panel: FloatingPanelId): void => {
+    document
+      .getElementById(`btn-toggle-${panel}`)
+      ?.addEventListener("click", () => {
+        floatingPanels[panel]?.toggle();
+        osmdHost.focus();
+      });
+  };
+  wireToggle("keypad");
+  wireToggle("inspector");
+  wireToggle("copilot");
+  wireToggle("youtube");
+
+  document.getElementById("btn-score-only")?.addEventListener("click", () => {
+    const panels = [
+      floatingPanels.keypad,
+      floatingPanels.inspector,
+      floatingPanels.copilot,
+      floatingPanels.youtube,
+    ];
+    const anyVisible = panels.some((panel) => panel?.isVisible());
+    for (const panel of panels) {
+      if (anyVisible) panel?.hide();
+      else panel?.show();
+    }
+    osmdHost.focus();
+  });
+
+  log("플로팅 패널 연결 완료: 키패드·인스펙터·코파일럿·유튜브 초안");
 }
 
 /**
@@ -2295,6 +2772,7 @@ async function init(): Promise<void> {
   recentEntries = loadRecentEntries();
   createFilesPanelIfReady();
   createYoutubePanelIfReady();
+  floatPanelsIfReady();
   pwaWiring = createPwaWiring({
     onStateChange: () => {
       syncShell();

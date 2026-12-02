@@ -16,6 +16,7 @@ import { DocumentSession } from "./document.ts";
 import {
   actionForKey,
   caretFromSelection,
+  deleteEventEnvelope,
   durationDivisions,
   enterPitch,
   enterRest,
@@ -720,4 +721,90 @@ test("actionForKey routes flat and pitch B without conflict", () => {
     kind: "pitch",
     step: "B",
   });
+});
+
+test("deleteEventEnvelope builds a labelled DeleteEvent envelope", () => {
+  const session = newSession();
+  const location = pitchedLocations(session)[0];
+  const selection = { type: "note", target: location.id } as Selection;
+  const caret = caretFromSelection(selection, session.index, DIVISIONS);
+  assert.ok(caret);
+  const state: InputState = {
+    caret,
+    currentType: "quarter",
+    currentDots: 0,
+    pendingAlter: null,
+    lastPitch: null,
+  };
+
+  const envelope = deleteEventEnvelope(
+    session.revision,
+    state,
+    location,
+    true,
+  );
+  assert.equal(envelope.command.type, "DeleteEvent");
+  assert.equal(envelope.command.target.type, "event");
+  assert.equal(envelope.command.parameters.fillWithRest, true);
+  assert.equal(envelope.command.metadata.label, "Delete event");
+  assert.equal(
+    envelope.command.preconditions.expectedPartId,
+    location.idParts.partId,
+  );
+  assert.equal(
+    envelope.command.preconditions.expectedOnset,
+    location.idParts.onset,
+  );
+});
+
+test("deleteEventEnvelope applies: the note becomes a rest", () => {
+  const session = newSession();
+  const before = pitchedLocations(session).length;
+  const location = pitchedLocations(session)[0];
+  const selection = { type: "note", target: location.id } as Selection;
+  const caret = caretFromSelection(selection, session.index, DIVISIONS);
+  assert.ok(caret);
+  const state: InputState = {
+    caret,
+    currentType: "quarter",
+    currentDots: 0,
+    pendingAlter: null,
+    lastPitch: null,
+  };
+
+  const envelope = deleteEventEnvelope(
+    session.revision,
+    state,
+    location,
+    true,
+  );
+  const result = session.applyCommand(envelope);
+  assert.equal(result.ok, true);
+  assert.equal(pitchedLocations(session).length, before - 1);
+});
+
+test("deleteEventEnvelope gives distinct ids per sequence", () => {
+  const session = newSession();
+  const location = pitchedLocations(session)[0];
+  const selection = { type: "note", target: location.id } as Selection;
+  const caret = caretFromSelection(selection, session.index, DIVISIONS);
+  assert.ok(caret);
+  const state: InputState = {
+    caret,
+    currentType: "quarter",
+    currentDots: 0,
+    pendingAlter: null,
+    lastPitch: null,
+  };
+
+  const first = deleteEventEnvelope(session.revision, state, location, true, 0);
+  const second = deleteEventEnvelope(
+    session.revision,
+    state,
+    location,
+    false,
+    1,
+  );
+  assert.notEqual(first.id, second.id);
+  assert.equal(second.command.parameters.fillWithRest, false);
 });

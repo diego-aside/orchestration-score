@@ -590,6 +590,21 @@
       padding: 6px;
     }
 
+    .sh-keypad-row {
+      display: flex;
+      gap: 3px;
+      padding: 6px 6px 0;
+    }
+
+    .sh-keypad-row:last-child {
+      padding-bottom: 6px;
+    }
+
+    .sh-keypad-row .sh-keypad-button {
+      flex: 1;
+      min-width: 0;
+    }
+
     .sh-keypad-button {
       min-height: 32px;
       padding: 3px 4px;
@@ -737,6 +752,15 @@
     }
 
     .float-panel-hidden { display: none !important; }
+
+    /* Toolbar panel toggles: pressed = panel visible. */
+    .toolbar-toggle[aria-pressed="true"] {
+      border-color: var(--accent);
+      background: var(--accent-tint);
+    }
+
+    /* Panels are floating: the dock containers are empty. */
+    body.floating-panels .right-dock { display: none; }
 
     .pwa-update-banner {
       display: flex;
@@ -957,6 +981,14 @@
     <div class="toolbar-group">
       <button id="btn-toggle-ref" type="button">원본 스캔</button>
       <button id="btn-toggle-devtools" type="button">개발자 도구</button>
+    </div>
+
+    <div class="toolbar-group">
+      <button id="btn-toggle-keypad" class="toolbar-toggle" type="button" aria-pressed="true">키패드</button>
+      <button id="btn-toggle-inspector" class="toolbar-toggle" type="button" aria-pressed="true">인스펙터</button>
+      <button id="btn-toggle-copilot" class="toolbar-toggle" type="button" aria-pressed="true">코파일럿</button>
+      <button id="btn-toggle-youtube" class="toolbar-toggle" type="button" aria-pressed="true">유튜브 초안</button>
+      <button id="btn-score-only" type="button">악보만 보기</button>
     </div>
 
     <input type="file" id="file-open-input" accept=".musicxml,.xml" hidden />

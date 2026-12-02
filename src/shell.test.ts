@@ -346,6 +346,8 @@ test("duration keypad action changes type and clears dots", () => {
       currentType: "quarter",
       currentDots: 2,
       pendingAlter: -1,
+      voice: 1,
+      voiceAll: false,
     },
   };
 
@@ -423,6 +425,8 @@ test("rest keypad action leaves shell state unchanged", () => {
       currentType: "16th",
       currentDots: 2,
       pendingAlter: 1,
+      voice: 1,
+      voiceAll: false,
     },
   };
 
@@ -442,6 +446,8 @@ test("keypadActiveButtonIds reflects duration and pending alter", () => {
       currentType: "32nd",
       currentDots: 2,
       pendingAlter: -1,
+      voice: 1,
+      voiceAll: false,
     },
   };
 
@@ -451,6 +457,7 @@ test("keypadActiveButtonIds reflects duration and pending alter", () => {
       "keypad-32nd",
       "keypad-double-dot",
       "keypad-flat",
+      "keypad-voice-1",
     ],
   );
 });
@@ -749,4 +756,35 @@ test("status reports no selection and input off for null state", () => {
     statusById(segments, "duration").text,
     "duration —",
   );
+});
+
+test("voice keypad action pins the input voice", () => {
+  const initial = createInitialShellState();
+  const next = applyKeypadAction(initial, "keypad-voice-3");
+  assert.equal(next.keypad.voice, 3);
+  assert.equal(next.keypad.voiceAll, false);
+});
+
+test("voice All keypad action follows the selection", () => {
+  const initial = createInitialShellState();
+  const pinned = applyKeypadAction(initial, "keypad-voice-2");
+  const next = applyKeypadAction(pinned, "keypad-voice-all");
+  assert.equal(next.keypad.voice, 2);
+  assert.equal(next.keypad.voiceAll, true);
+});
+
+test("edit keypad actions leave the shell state unchanged", () => {
+  const initial = createInitialShellState();
+  for (const id of ["keypad-delete", "keypad-undo", "keypad-redo"]) {
+    assert.equal(applyKeypadAction(initial, id), initial);
+  }
+});
+
+test("keypad active ids include the pinned voice", () => {
+  const initial = createInitialShellState();
+  const next = applyKeypadAction(initial, "keypad-voice-4");
+  assert.ok(keypadActiveButtonIds(next).includes("keypad-voice-4"));
+  const all = applyKeypadAction(next, "keypad-voice-all");
+  assert.ok(keypadActiveButtonIds(all).includes("keypad-voice-all"));
+  assert.ok(!keypadActiveButtonIds(all).includes("keypad-voice-4"));
 });
