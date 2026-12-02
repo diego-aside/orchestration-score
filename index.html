@@ -5,177 +5,973 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta name="theme-color" content="#111111" />
   <link rel="manifest" href="/manifest.webmanifest" />
-  <title>PoC-01 OSMD + MusicXML 왕복</title>
+  <title>오케스트레이션 악보 편집기</title>
   <style>
-    body { font-family: sans-serif; margin: 0; }
-    #banner { background: #b00020; color: #fff; padding: 8px 16px; font-weight: bold; }
-    main { display: flex; gap: 16px; padding: 16px; align-items: flex-start; }
-    .col { flex: 1; min-width: 0; }
-    #shell-keypad { width: 200px; flex: none; }
-    #shell-inspector { width: 280px; flex: none; }
-    #copilot-panel { width: 320px; flex: none; }
+    :root {
+      --chrome: #e9e9e9;
+      --chrome-light: #f4f4f4;
+      --chrome-dark: #d4d4d4;
+      --chrome-line: #b9b9b9;
+      --ink: #262626;
+      --ink-soft: #5c5c5c;
+      --accent: #1a73e8;
+      --accent-ink: #fff;
+      --accent-tint: #dce9fb;
+    }
+
+    * { box-sizing: border-box; }
+
+    html,
+    body { height: 100%; }
+
+    body {
+      display: flex;
+      flex-direction: column;
+      margin: 0;
+      overflow: hidden;
+      color: var(--ink);
+      background: var(--chrome);
+      font: 12px/1.4 "Segoe UI", "Noto Sans CJK KR", "Noto Sans KR", sans-serif;
+    }
+
+    button,
+    input,
+    select,
+    textarea { font: inherit; }
+
+    button,
+    select,
+    input,
+    textarea {
+      border: 1px solid var(--chrome-line);
+      border-radius: 3px;
+    }
+
+    button {
+      padding: 3px 9px;
+      color: var(--ink);
+      background: linear-gradient(#fdfdfd, #ececec);
+      cursor: pointer;
+    }
+
+    button:hover:not(:disabled) {
+      border-color: var(--accent);
+      background: var(--accent-tint);
+    }
+
+    button:focus-visible,
+    select:focus-visible,
+    input:focus-visible,
+    textarea:focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 1px;
+    }
+
+    button:disabled {
+      opacity: 0.45;
+      cursor: default;
+    }
+
+    #banner {
+      flex: none;
+      padding: 3px 12px;
+      color: #fff;
+      background: #b00020;
+      font-size: 11px;
+      font-weight: bold;
+      line-height: 18px;
+    }
+
+    #toolbar {
+      display: flex;
+      flex: none;
+      align-items: center;
+      gap: 6px;
+      min-width: 0;
+      padding: 4px 10px;
+      border-bottom: 1px solid var(--chrome-line);
+      background: var(--chrome-light);
+    }
+
+    #toolbar button {
+      padding: 2px 9px;
+      font-size: 12px;
+    }
+
+    .toolbar-group {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+    }
+
+    .toolbar-file-meta {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      min-width: 0;
+      margin-right: auto;
+    }
+
+    #file-name {
+      overflow: hidden;
+      max-width: 220px;
+      font-weight: bold;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    #file-dirty {
+      color: #b00020;
+      white-space: nowrap;
+    }
+
+    #shell-ribbon {
+      flex: none;
+      min-width: 0;
+    }
+
+    #score-tabs {
+      display: flex;
+      flex: none;
+      align-items: center;
+      gap: 8px;
+      min-height: 28px;
+      padding: 0 10px;
+      border-bottom: 1px solid var(--chrome-line);
+      background: var(--chrome-dark);
+    }
+
+    .score-tabs-label {
+      color: var(--ink-soft);
+      font-size: 11px;
+    }
+
+    #score-select {
+      min-width: 260px;
+      max-width: min(480px, 60vw);
+      margin: 3px 0 0;
+      padding: 2px 24px 2px 7px;
+      border-bottom-left-radius: 0;
+      border-bottom-right-radius: 0;
+      background: #fff;
+    }
+
+    #file-row {
+      display: flex;
+      flex: none;
+      align-items: flex-start;
+      gap: 8px;
+      min-height: 0;
+      padding: 0 10px;
+      background: var(--chrome-light);
+    }
+
+    #file-row:has(#file-recovery-banner:empty):has(#file-recent-list:empty) {
+      display: none;
+    }
+
+    #file-recovery-banner,
+    #file-recent-list {
+      flex: 1;
+      min-width: 0;
+    }
+
+    main {
+      position: relative;
+      display: flex;
+      flex: 1;
+      align-items: stretch;
+      gap: 6px;
+      min-height: 0;
+      min-width: 0;
+      padding: 6px;
+      overflow: hidden;
+      background: var(--chrome);
+    }
+
+    #shell-keypad {
+      width: 200px;
+      min-width: 0;
+      flex: none;
+      overflow-y: auto;
+    }
+
+    .canvas-column {
+      flex: 1;
+      min-width: 0;
+      min-height: 0;
+      overflow: auto;
+      border: 1px solid var(--chrome-line);
+      background: #8f9296;
+    }
+
+    #osmd {
+      width: calc(100% - 40px);
+      min-width: 640px;
+      min-height: calc(100% - 40px);
+      max-width: 1100px;
+      margin: 20px auto;
+      padding: 16px;
+      border: 1px solid #777;
+      background: #fff;
+      box-shadow: 0 2px 10px rgba(0, 0, 0, 0.35);
+    }
+
+    .right-dock {
+      display: flex;
+      flex: none;
+      flex-direction: column;
+      gap: 6px;
+      width: 320px;
+      min-width: 0;
+      min-height: 0;
+      overflow-y: auto;
+    }
+
+    #shell-inspector,
+    #copilot-panel,
+    #youtube-row {
+      width: 100%;
+      min-width: 0;
+      flex: none;
+    }
+
+    #copilot-panel {
+      display: flex;
+      flex: 1 1 300px;
+      min-height: 240px;
+    }
+
+    #youtube-panel { min-width: 0; }
+
+    #ref-drawer {
+      position: absolute;
+      z-index: 20;
+      top: 0;
+      right: 0;
+      bottom: 0;
+      display: none;
+      width: 420px;
+      max-width: calc(100% - 32px);
+      padding: 12px;
+      overflow: auto;
+      border-left: 1px solid #999;
+      background: #fff;
+    }
+
+    body.ref-open #ref-drawer { display: block; }
+
+    #ref {
+      display: block;
+      max-width: 100%;
+      height: auto;
+      border: 1px solid #ccc;
+    }
+
+    #verify {
+      display: none;
+      position: fixed;
+      z-index: 40;
+      inset: 96px 16px 32px;
+      padding: 16px;
+      overflow: auto;
+      border: 1px solid #777;
+      background: #fff;
+    }
+
+    body.devtools-open #verify { display: block; }
+
+    #pwa-update-banner { flex: none; }
+
+    #shell-status {
+      flex: none;
+      min-width: 0;
+    }
+
     /* e5 copilot panel (right-side chat panel). Plain functional styling. */
-    .cp-root { border: 1px solid #ccc; border-radius: 4px; background: #fff; display: flex; flex-direction: column; max-height: calc(100vh - 220px); position: sticky; top: 16px; }
-    .cp-header { display: flex; justify-content: space-between; align-items: center; padding: 6px 8px; border-bottom: 1px solid #ddd; }
+    .cp-root {
+      display: flex;
+      flex: 1;
+      flex-direction: column;
+      width: 100%;
+      min-height: 0;
+      max-height: none;
+      position: static;
+      border: 1px solid #ccc;
+      border-radius: 4px;
+      background: #fff;
+    }
+
+    .cp-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 6px 8px;
+      border-bottom: 1px solid #ddd;
+    }
+
     .cp-title { font-weight: bold; font-size: 13px; }
-    .cp-pending { font-size: 11px; color: #0066ff; }
-    .cp-context { font-size: 11px; color: #666; padding: 6px 8px; border-bottom: 1px solid #eee; }
-    .cp-messages { flex: 1; overflow-y: auto; padding: 8px; display: flex; flex-direction: column; gap: 8px; min-height: 200px; }
-    .cp-message { padding: 6px 8px; border-radius: 4px; font-size: 13px; }
-    .cp-message-user { background: #eef4ff; margin-left: 24px; }
-    .cp-message-assistant { background: #f4f4f4; margin-right: 24px; }
-    .cp-message-system { background: #fff8e6; color: #666; font-size: 12px; }
+    .cp-pending { font-size: 11px; color: #005bcc; }
+
+    .cp-context {
+      padding: 6px 8px;
+      border-bottom: 1px solid #eee;
+      color: #555;
+      font-size: 11px;
+    }
+
+    .cp-messages {
+      display: flex;
+      flex: 1;
+      flex-direction: column;
+      gap: 8px;
+      min-height: 120px;
+      padding: 8px;
+      overflow-y: auto;
+    }
+
+    .cp-message {
+      padding: 6px 8px;
+      border-radius: 4px;
+      font-size: 13px;
+    }
+
+    .cp-message-user { margin-left: 24px; background: #eef4ff; }
+    .cp-message-assistant { margin-right: 24px; background: #f4f4f4; }
+    .cp-message-system { background: #fff8e6; color: #555; font-size: 12px; }
     .cp-message-text { white-space: pre-wrap; word-break: break-word; }
-    .cp-patch { margin-top: 6px; border: 1px solid #ccc; border-radius: 4px; padding: 6px; background: #fff; }
+
+    .cp-patch {
+      margin-top: 6px;
+      padding: 6px;
+      border: 1px solid #ccc;
+      border-radius: 4px;
+      background: #fff;
+    }
+
     .cp-patch-title { font-weight: bold; font-size: 13px; }
-    .cp-patch-detail { font-size: 12px; color: #555; margin-top: 2px; }
+    .cp-patch-detail { margin-top: 2px; color: #555; font-size: 12px; }
     .cp-patch-actions { display: flex; gap: 6px; margin-top: 6px; }
-    .cp-patch-approve, .cp-patch-cancel { padding: 4px 10px; border: 1px solid #ccc; border-radius: 4px; background: #fff; cursor: pointer; font: inherit; font-size: 12px; }
-    .cp-patch-approve { background: #0066ff; color: #fff; border-color: #0066ff; }
-    .cp-patch-status { font-size: 12px; color: #0a7d2c; margin-top: 4px; }
-    .cp-examples { display: flex; gap: 6px; padding: 8px; border-top: 1px solid #eee; flex-wrap: wrap; }
-    .cp-example-button { padding: 4px 8px; border: 1px solid #ccc; border-radius: 4px; background: #fff; cursor: pointer; font: inherit; font-size: 12px; }
-    .cp-composer { display: flex; gap: 6px; padding: 8px; border-top: 1px solid #ddd; }
-    .cp-textarea { flex: 1; min-height: 44px; font: inherit; font-size: 12px; font-family: monospace; padding: 4px; border: 1px solid #999; border-radius: 3px; resize: vertical; }
-    .cp-send-button { padding: 4px 12px; border: 1px solid #0066ff; border-radius: 4px; background: #0066ff; color: #fff; cursor: pointer; font: inherit; font-size: 13px; }
+
+    .cp-patch-approve,
+    .cp-patch-cancel {
+      padding: 4px 10px;
+      border: 1px solid #ccc;
+      border-radius: 4px;
+      background: #fff;
+      cursor: pointer;
+      font: inherit;
+      font-size: 12px;
+    }
+
+    .cp-patch-approve {
+      border-color: #0066cc;
+      color: #fff;
+      background: #0066cc;
+    }
+
+    .cp-patch-status { margin-top: 4px; color: #08762a; font-size: 12px; }
+
+    .cp-examples {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      padding: 8px;
+      border-top: 1px solid #eee;
+    }
+
+    .cp-example-button {
+      padding: 4px 8px;
+      border: 1px solid #ccc;
+      border-radius: 4px;
+      background: #fff;
+      cursor: pointer;
+      font: inherit;
+      font-size: 12px;
+    }
+
+    .cp-composer {
+      display: flex;
+      gap: 6px;
+      padding: 8px;
+      border-top: 1px solid #ddd;
+    }
+
+    .cp-textarea {
+      flex: 1;
+      min-width: 0;
+      min-height: 44px;
+      padding: 4px;
+      resize: vertical;
+      border: 1px solid #888;
+      border-radius: 3px;
+      font: 12px monospace;
+    }
+
+    .cp-send-button {
+      padding: 4px 12px;
+      border: 1px solid #0066cc;
+      border-radius: 4px;
+      color: #fff;
+      background: #0066cc;
+      cursor: pointer;
+      font: inherit;
+      font-size: 13px;
+    }
+
     .cp-send-button:disabled { opacity: 0.45; cursor: default; }
-    /* e4 shell (Sibelius-style ribbon / keypad / inspector / status bar).
-       Plain functional styling; no copied trade dress. */
-    .sh-ribbon { border-bottom: 1px solid #ccc; background: #f8f8f8; }
-    .sh-ribbon-tabs { display: flex; gap: 4px; padding: 4px 8px 0; }
-    .sh-ribbon-tab { padding: 6px 12px; border: 1px solid transparent; border-bottom: none; background: none; cursor: pointer; font: inherit; }
-    .sh-tab-active { background: #fff; border-color: #ccc; font-weight: bold; }
-    .sh-ribbon-content { display: flex; gap: 16px; padding: 8px 12px; background: #fff; border-top: 1px solid #ccc; flex-wrap: wrap; }
-    .sh-ribbon-group { display: flex; flex-direction: column; gap: 4px; }
-    .sh-ribbon-group-buttons { display: flex; gap: 4px; flex-wrap: wrap; }
-    .sh-ribbon-group-label { font-size: 11px; color: #666; text-align: center; }
-    .sh-button { min-height: 34px; padding: 4px 10px; border: 1px solid #ccc; border-radius: 4px; background: #fff; cursor: pointer; font: inherit; font-size: 13px; }
-    .sh-button:hover:not(:disabled) { background: #eef4ff; border-color: #0066ff; }
-    .sh-button-active { background: #0066ff; color: #fff; border-color: #0066ff; }
+
+    /* Shell chrome: light gray ribbon, icon-less stacked buttons, blue active state. */
+    .sh-ribbon {
+      border-bottom: 1px solid var(--chrome-line);
+      background: var(--chrome);
+    }
+
+    .sh-ribbon-tabs {
+      display: flex;
+      gap: 0;
+      padding: 3px 8px 0;
+      overflow-x: auto;
+    }
+
+    .sh-ribbon-tab {
+      min-height: 0;
+      padding: 4px 14px;
+      border: 1px solid transparent;
+      border-bottom: none;
+      border-radius: 3px 3px 0 0;
+      color: var(--ink);
+      background: none;
+      cursor: pointer;
+      font: inherit;
+      white-space: nowrap;
+    }
+
+    .sh-ribbon-tab:hover:not(:disabled) {
+      border-color: transparent;
+      background: var(--chrome-dark);
+    }
+
+    .sh-ribbon-tab.sh-tab-active,
+    .sh-ribbon-tab.sh-tab-active:hover {
+      position: relative;
+      z-index: 1;
+      margin-bottom: -1px;
+      border-color: var(--chrome-line);
+      background: var(--chrome-light);
+      color: var(--accent);
+      font-weight: 600;
+    }
+
+    .sh-ribbon-content {
+      display: flex;
+      flex-wrap: nowrap;
+      align-items: stretch;
+      gap: 0;
+      min-height: 72px;
+      padding: 4px 6px 2px;
+      overflow-x: auto;
+      border-top: 1px solid var(--chrome-line);
+      background: var(--chrome-light);
+    }
+
+    .sh-ribbon-group {
+      display: flex;
+      flex: none;
+      flex-direction: column;
+      justify-content: space-between;
+      gap: 2px;
+      padding: 0 8px;
+      border-right: 1px solid var(--chrome-line);
+    }
+
+    .sh-ribbon-group:last-child { border-right: none; }
+
+    .sh-ribbon-group-buttons {
+      display: flex;
+      flex: 1;
+      align-items: stretch;
+      gap: 2px;
+    }
+
+    .sh-ribbon-group-label {
+      color: var(--ink-soft);
+      font-size: 10px;
+      line-height: 14px;
+      text-align: center;
+      white-space: nowrap;
+    }
+
+    .sh-button {
+      min-height: 34px;
+      padding: 4px 10px;
+      border: 1px solid var(--chrome-line);
+      border-radius: 3px;
+      background: linear-gradient(#fdfdfd, #ececec);
+      cursor: pointer;
+      font: inherit;
+      font-size: 12px;
+    }
+
+    .sh-button:hover:not(:disabled) {
+      border-color: var(--accent);
+      background: var(--accent-tint);
+    }
+
+    .sh-button-active,
+    .sh-button-active:hover:not(:disabled) {
+      border-color: #0f52b5;
+      color: var(--accent-ink);
+      background: var(--accent);
+    }
+
     .sh-button-disabled { opacity: 0.45; cursor: default; }
     .sh-button-label { display: inline; }
-    .sh-shortcut { display: block; font-size: 10px; color: #888; }
-    .sh-button-active .sh-shortcut { color: #cfe0ff; }
-    .sh-panel-header { display: flex; justify-content: space-between; align-items: center; padding: 6px 8px; border-bottom: 1px solid #ddd; }
-    .sh-panel-title { font-weight: bold; font-size: 13px; }
-    .sh-panel-toggle { padding: 2px 8px; border: 1px solid #ccc; border-radius: 3px; background: #fff; cursor: pointer; font: inherit; font-size: 12px; }
+    .sh-shortcut { display: block; color: var(--ink-soft); font-size: 10px; }
+    .sh-button-active .sh-shortcut { color: #dbe8ff; }
+
+    /* Ribbon buttons stack label over shortcut, flat until hovered. */
+    .sh-ribbon-group-buttons .sh-button {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      min-width: 52px;
+      min-height: 46px;
+      padding: 4px 6px;
+      border-color: transparent;
+      background: none;
+      text-align: center;
+    }
+
+    .sh-ribbon-group-buttons .sh-button:hover:not(:disabled) {
+      border-color: var(--chrome-line);
+      background: var(--accent-tint);
+    }
+
+    .sh-ribbon-group-buttons .sh-button-label {
+      font-size: 12px;
+      line-height: 16px;
+    }
+
+    .sh-panel-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 3px 8px;
+      border-bottom: 1px solid var(--chrome-line);
+      background: var(--chrome-dark);
+    }
+
+    .sh-panel-title { font-weight: 600; font-size: 12px; }
+
+    .sh-panel-toggle {
+      min-height: 0;
+      padding: 0 8px;
+      border: 1px solid var(--chrome-line);
+      border-radius: 3px;
+      cursor: pointer;
+      font: inherit;
+      font-size: 11px;
+    }
+
     .sh-panel-hidden { display: none !important; }
-    .sh-keypad { border: 1px solid #ccc; border-radius: 4px; background: #fff; }
-    .sh-keypad-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 6px; padding: 8px; }
-    .sh-keypad-button { min-height: 34px; padding: 4px 6px; border: 1px solid #ccc; border-radius: 4px; background: #fff; cursor: pointer; font: inherit; font-size: 13px; }
-    .sh-keypad-button:hover { background: #eef4ff; border-color: #0066ff; }
-    .sh-keypad-button.sh-button-active, .sh-keypad-button.sh-button-active:hover { background: #0066ff; color: #fff; border-color: #0066ff; }
-    .sh-inspector { border: 1px solid #ccc; border-radius: 4px; background: #fff; }
-    .sh-inspector-empty { color: #888; padding: 8px; margin: 0; }
-    .sh-inspector-title { font-size: 14px; padding: 8px; margin: 0; }
-    .sh-inspector-rows { padding: 4px 8px 8px; display: flex; flex-direction: column; gap: 6px; }
-    .sh-inspector-row { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
-    .sh-inspector-label { width: 80px; flex: none; font-size: 12px; color: #555; }
-    .sh-inspector-value { font-size: 13px; }
-    .sh-inspector-editor { font: inherit; font-size: 13px; padding: 2px 4px; border: 1px solid #999; border-radius: 3px; max-width: 140px; }
-    .sh-inspector-hint { font-size: 11px; color: #888; width: 100%; }
-    .sh-status { display: flex; border-top: 1px solid #ccc; background: #f8f8f8; font-size: 12px; flex-wrap: wrap; }
-    .sh-status-segment { padding: 4px 12px; border-right: 1px solid #ddd; white-space: nowrap; }
-    .pwa-update-banner { display: flex; align-items: center; justify-content: center; gap: 12px; padding: 8px 16px; border-top: 1px solid #ccc; background: #fff8e6; font-size: 13px; }
+
+    .sh-keypad {
+      border: 1px solid var(--chrome-line);
+      border-radius: 3px;
+      background: var(--chrome-light);
+    }
+
+    .sh-keypad-grid {
+      display: grid;
+      grid-template-columns: repeat(2, 1fr);
+      gap: 3px;
+      padding: 6px;
+    }
+
+    .sh-keypad-button {
+      min-height: 32px;
+      padding: 3px 4px;
+      border: 1px solid var(--chrome-line);
+      border-radius: 2px;
+      background: linear-gradient(#fdfdfd, #ececec);
+      cursor: pointer;
+      font: inherit;
+      font-size: 12px;
+    }
+
+    .sh-keypad-button:hover {
+      border-color: var(--accent);
+      background: var(--accent-tint);
+    }
+
+    .sh-keypad-button.sh-button-active,
+    .sh-keypad-button.sh-button-active:hover {
+      border-color: #0f52b5;
+      color: var(--accent-ink);
+      background: var(--accent);
+    }
+
+    .sh-inspector {
+      border: 1px solid var(--chrome-line);
+      border-radius: 3px;
+      background: var(--chrome-light);
+    }
+
+    .sh-inspector-empty { margin: 0; padding: 8px; color: var(--ink-soft); }
+
+    .sh-inspector-title {
+      margin: 0;
+      padding: 3px 8px;
+      border-bottom: 1px solid var(--chrome-line);
+      background: var(--chrome-dark);
+      font-size: 12px;
+      font-weight: 600;
+    }
+
+    .sh-inspector-rows {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      padding: 6px 8px 8px;
+    }
+
+    .sh-inspector-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: baseline;
+      gap: 8px;
+    }
+
+    .sh-inspector-label {
+      width: 80px;
+      flex: none;
+      color: var(--ink-soft);
+      font-size: 11px;
+    }
+
+    .sh-inspector-value { font-size: 12px; }
+
+    .sh-inspector-editor {
+      max-width: 140px;
+      padding: 1px 4px;
+      border: 1px solid var(--chrome-line);
+      border-radius: 2px;
+      background: #fff;
+      font: inherit;
+      font-size: 12px;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .sh-inspector-hint { width: 100%; color: var(--ink-soft); font-size: 11px; }
+
+    .sh-status {
+      display: flex;
+      flex-wrap: wrap;
+      min-height: 22px;
+      border-top: 1px solid var(--chrome-line);
+      background: var(--chrome-dark);
+      font-size: 11px;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .sh-status-segment {
+      padding: 3px 12px;
+      border-right: 1px solid var(--chrome-line);
+      white-space: nowrap;
+    }
+
+    .sh-status-segment[data-segment-id="zoom"] {
+      margin-left: auto;
+      border-right: none;
+      border-left: 1px solid var(--chrome-line);
+    }
+
+    .pwa-update-banner {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 12px;
+      padding: 8px 16px;
+      border-top: 1px solid #ccc;
+      background: #fff8e6;
+      font-size: 13px;
+    }
+
     .pwa-update-banner[hidden] { display: none; }
-    .pwa-update-apply { padding: 4px 10px; border: 1px solid #0066ff; border-radius: 4px; background: #0066ff; color: #fff; cursor: pointer; font: inherit; font-size: 12px; }
-    #ref { max-width: 100%; border: 1px solid #ccc; }
-    #verify { padding: 16px; border-top: 2px solid #333; }
-    .pass { color: #0a7d2c; font-weight: bold; }
+
+    .pwa-update-apply {
+      padding: 4px 10px;
+      border: 1px solid #0066cc;
+      border-radius: 4px;
+      color: #fff;
+      background: #0066cc;
+      cursor: pointer;
+      font: inherit;
+      font-size: 12px;
+    }
+
+    .pass { color: #08762a; font-weight: bold; }
     .fail { color: #b00020; font-weight: bold; }
+
+    /* e6 file workflow panel (recovery banner + recent files). Plain functional styling. */
+    .fp-recovery-banner {
+      margin: 6px 0;
+      padding: 8px 12px;
+      border: 1px solid #b00020;
+      border-radius: 4px;
+      background: #fff8e6;
+    }
+
+    .fp-recovery-title { margin: 0 0 4px; font-weight: bold; font-size: 13px; }
+
+    .fp-recovery-details {
+      display: flex;
+      gap: 12px;
+      color: #555;
+      font-size: 12px;
+    }
+
+    .fp-recovery-actions { display: flex; gap: 6px; margin-top: 8px; }
+
+    .fp-recovery-restore-button,
+    .fp-recovery-discard-button {
+      padding: 4px 10px;
+      border: 1px solid #ccc;
+      border-radius: 4px;
+      background: #fff;
+      cursor: pointer;
+      font: inherit;
+      font-size: 12px;
+    }
+
+    .fp-recovery-restore-button {
+      border-color: #0066cc;
+      color: #fff;
+      background: #0066cc;
+    }
+
+    .fp-recent-files {
+      margin: 6px 0;
+      padding: 8px 12px;
+      border: 1px solid #ccc;
+      border-radius: 4px;
+      background: #fff;
+    }
+
+    .fp-recent-header { margin: 0 0 4px; font-size: 13px; }
+    .fp-recent-hint { margin: 0 0 6px; color: #555; font-size: 11px; }
+    .fp-recent-entries { display: flex; flex-direction: column; gap: 4px; }
+
+    .fp-recent-entry-button {
+      padding: 4px 8px;
+      border: 1px solid #ccc;
+      border-radius: 4px;
+      background: #fff;
+      cursor: pointer;
+      font: inherit;
+      font-size: 12px;
+      text-align: left;
+    }
+
+    .fp-recent-empty { margin: 0; color: #777; font-size: 12px; }
+
+    /* y5 YouTube draft panel. Plain functional styling. */
+    .yt-panel {
+      padding: 8px;
+      border: 1px solid #ccc;
+      border-radius: 4px;
+      background: #fff;
+    }
+
+    .yt-controls { display: flex; flex-wrap: wrap; gap: 6px; }
+
+    .yt-url-input {
+      flex: 1 1 100%;
+      min-width: 0;
+      padding: 4px 8px;
+      border: 1px solid #888;
+      border-radius: 3px;
+      font: inherit;
+      font-size: 13px;
+    }
+
+    .yt-tempo-input {
+      width: 140px;
+      max-width: 100%;
+      padding: 4px 8px;
+      border: 1px solid #888;
+      border-radius: 3px;
+      font: inherit;
+      font-size: 13px;
+    }
+
+    .yt-create-button {
+      padding: 4px 12px;
+      border: 1px solid #0066cc;
+      border-radius: 4px;
+      color: #fff;
+      background: #0066cc;
+      cursor: pointer;
+      font: inherit;
+      font-size: 13px;
+    }
+
+    .yt-create-button:disabled { opacity: 0.45; cursor: default; }
+    .yt-status { margin: 6px 0 0; color: #555; font-size: 12px; }
+
+    #osmd-print { display: none; }
+
+    pre {
+      padding: 8px;
+      overflow: auto;
+      background: #f4f4f4;
+      white-space: pre-wrap;
+    }
+
     @page { size: A4 landscape; margin: 10mm; }
+
     @media print {
-      body > *:not(main):not(script), main > .col:not(:first-child), main > #shell-keypad, main > #shell-inspector, main > #copilot-panel, #banner, #file-row, #youtube-row, .col h3 { display: none !important; }
-      main { display: block; padding: 0; }
-      #osmd svg { max-width: 100%; height: auto; page-break-inside: avoid; }
+      html,
+      body {
+        height: auto;
+        overflow: visible;
+      }
+
+      body > *:not(main):not(script),
+      main > #shell-keypad,
+      main > .right-dock,
+      main > #ref-drawer {
+        display: none !important;
+      }
+
+      main {
+        display: block;
+        padding: 0;
+        overflow: visible;
+        background: #fff;
+      }
+
+      .canvas-column {
+        overflow: visible;
+        border: 0;
+        background: #fff;
+      }
+
+      #osmd {
+        min-width: 0;
+        padding: 0;
+      }
+
+      #osmd svg {
+        max-width: 100%;
+        height: auto;
+        page-break-inside: avoid;
+      }
+
       /* 단일 SVG는 페이지보다 커서 avoid가 무력 → 시스템별 SVG 슬라이스만 인쇄 */
       #osmd svg:not(.print-system) { display: none !important; }
       #osmd #osmd-print { display: block; }
-      #osmd svg.print-system { display: block; break-inside: avoid; page-break-inside: avoid; }
+
+      #osmd svg.print-system {
+        display: block;
+        break-inside: avoid;
+        page-break-inside: avoid;
+      }
     }
-    /* e6 file workflow panel (recovery banner + recent files). Plain functional styling. */
-    .fp-recovery-banner { border: 1px solid #b00020; border-radius: 4px; background: #fff8e6; padding: 8px 12px; }
-    .fp-recovery-title { font-weight: bold; font-size: 13px; margin: 0 0 4px; }
-    .fp-recovery-details { display: flex; gap: 12px; font-size: 12px; color: #555; }
-    .fp-recovery-actions { display: flex; gap: 6px; margin-top: 8px; }
-    .fp-recovery-restore-button, .fp-recovery-discard-button { padding: 4px 10px; border: 1px solid #ccc; border-radius: 4px; background: #fff; cursor: pointer; font: inherit; font-size: 12px; }
-    .fp-recovery-restore-button { background: #0066ff; color: #fff; border-color: #0066ff; }
-    .fp-recent-files { border: 1px solid #ccc; border-radius: 4px; background: #fff; padding: 8px 12px; }
-    .fp-recent-header { font-size: 13px; margin: 0 0 4px; }
-    .fp-recent-hint { font-size: 11px; color: #666; margin: 0 0 6px; }
-    .fp-recent-entries { display: flex; flex-direction: column; gap: 4px; }
-    .fp-recent-entry-button { padding: 4px 8px; border: 1px solid #ccc; border-radius: 4px; background: #fff; cursor: pointer; font: inherit; font-size: 12px; text-align: left; }
-    .fp-recent-empty { font-size: 12px; color: #888; margin: 0; }
-    /* y5 YouTube draft panel. Plain functional styling. */
-    .yt-panel { border: 1px solid #ccc; border-radius: 4px; background: #fff; padding: 8px 12px; }
-    .yt-controls { display: flex; gap: 6px; flex-wrap: wrap; }
-    .yt-url-input { flex: 1; min-width: 240px; font: inherit; font-size: 13px; padding: 4px 8px; border: 1px solid #999; border-radius: 3px; }
-    .yt-tempo-input { width: 140px; font: inherit; font-size: 13px; padding: 4px 8px; border: 1px solid #999; border-radius: 3px; }
-    .yt-create-button { padding: 4px 12px; border: 1px solid #0066ff; border-radius: 4px; background: #0066ff; color: #fff; cursor: pointer; font: inherit; font-size: 13px; }
-    .yt-create-button:disabled { opacity: 0.45; cursor: default; }
-    .yt-status { font-size: 12px; color: #555; margin: 6px 0 0; }
-    #osmd-print { display: none; }
-    pre { background: #f4f4f4; padding: 8px; white-space: pre-wrap; }
   </style>
 </head>
 <body>
   <div id="banner">전사 초안 — 검수 전 (DRAFT)</div>
-  <div id="toolbar" style="padding:8px 16px">
-    <label>악보 선택:
-      <select id="score-select">
-        <option value="/present-b1-2.musicxml">1-2마디 (present-b1-2)</option>
-        <option value="/satb-bars31-57.musicxml">31-57마디 (satb-bars31-57, 3파트)</option>
-      </select>
-    </label>
-    <button id="btn-pdf">PDF 출력 (인쇄 대화상자 → “PDF로 저장”)</button>
-    <button id="btn-export-midi">MIDI 내보내기</button>
-    <button id="btn-export-png">PNG 내보내기</button>
-    <span style="margin-left: 16px">
-      <button id="btn-file-open">열기</button>
-      <button id="btn-file-save">저장</button>
-      <button id="btn-file-save-as">다른 이름 저장</button>
-      <button id="btn-file-new">새로 만들기</button>
-    </span>
-    <span id="file-name" style="margin-left: 12px; font-weight: bold"></span>
-    <span id="file-dirty" style="margin-left: 8px; color: #b00020"></span>
+
+  <div id="toolbar">
+    <div class="toolbar-group">
+      <button id="btn-file-open" type="button">열기</button>
+      <button id="btn-file-save" type="button">저장</button>
+      <button id="btn-file-save-as" type="button">다른 이름 저장</button>
+      <button id="btn-file-new" type="button">새로 만들기</button>
+    </div>
+
+    <div class="toolbar-file-meta">
+      <span id="file-name"></span>
+      <span id="file-dirty"></span>
+    </div>
+
+    <div class="toolbar-group">
+      <button id="btn-pdf" type="button">PDF 출력</button>
+      <button id="btn-export-midi" type="button">MIDI 내보내기</button>
+      <button id="btn-export-png" type="button">PNG 내보내기</button>
+    </div>
+
+    <div class="toolbar-group">
+      <button id="btn-toggle-ref" type="button">원본 스캔</button>
+      <button id="btn-toggle-devtools" type="button">개발자 도구</button>
+    </div>
+
     <input type="file" id="file-open-input" accept=".musicxml,.xml" hidden />
   </div>
-  <div id="file-row" style="padding: 0 16px 8px; display: flex; gap: 16px; align-items: flex-start">
-    <div id="file-recovery-banner" style="flex: 1"></div>
-    <div id="file-recent-list" style="flex: 1"></div>
-  </div>
-  <div id="youtube-row" style="padding: 0 16px 8px">
-    <div id="youtube-panel"></div>
-  </div>
+
   <div id="shell-ribbon"></div>
+
+  <div id="score-tabs">
+    <label class="score-tabs-label" for="score-select">악보</label>
+    <select id="score-select">
+      <option value="/present-b1-2.musicxml">1-2마디 (present-b1-2)</option>
+      <option value="/satb-bars31-57.musicxml">31-57마디 (satb-bars31-57, 3파트)</option>
+    </select>
+  </div>
+
+  <div id="file-row">
+    <div id="file-recovery-banner"></div>
+    <div id="file-recent-list"></div>
+  </div>
+
   <main>
     <div id="shell-keypad"></div>
-    <div class="col"><h3>OSMD 렌더</h3><div id="osmd"></div></div>
-    <div class="col"><h3>원본 스캔 1쪽</h3><img id="ref" src="/reference-p1.png" alt="원본 스캔 1쪽" /></div>
-    <div id="shell-inspector"></div>
-    <div id="copilot-panel"></div>
+
+    <div class="canvas-column">
+      <div id="osmd"></div>
+    </div>
+
+    <div class="right-dock">
+      <div id="shell-inspector"></div>
+      <div id="copilot-panel"></div>
+      <div id="youtube-row">
+        <div id="youtube-panel"></div>
+      </div>
+    </div>
+
+    <div id="ref-drawer">
+      <img id="ref" src="/reference-p1.png" alt="원본 스캔 1쪽" />
+    </div>
   </main>
+
   <div id="pwa-update-banner" class="pwa-update-banner" hidden>
     <span>새 버전을 사용할 수 있습니다.</span>
     <button id="pwa-update-apply" class="pwa-update-apply" type="button">업데이트 적용</button>
   </div>
+
   <div id="shell-status"></div>
+
   <section id="verify">
     <h3>검증 패널</h3>
     <p>(a) 왕복 비교: <span id="rt-status">…</span></p>
     <pre id="rt-detail"></pre>
     <p>
-      <button id="btn-rerender">(b) 왕복 후 다시 렌더링</button>
-      <button id="btn-edit">(c) 편집 데모: 2마디 Bb4 → A4로 바꾸기</button>
+      <button id="btn-rerender">다시 렌더링</button>
+      <button id="btn-edit">2마디 Bb4 → A4</button>
     </p>
+
     <h3>ABC 코드 패널</h3>
     <textarea id="abc-text" rows="14" style="width:100%;font-family:monospace" spellcheck="false"></textarea>
     <p>
       <button id="btn-abc-apply">적용</button>
-      <button id="btn-abc-regen">모델에서 ABC 다시 생성</button>
+      <button id="btn-abc-regen">ABC 다시 생성</button>
     </p>
     <pre id="log"></pre>
   </section>
+
   <script type="module" src="/src/main.ts"></script>
 </body>
 </html>

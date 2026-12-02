@@ -123,8 +123,6 @@ export type RibbonAction =
   | "zoomIn"
   | "zoomOut"
   | "printPdf"
-  | "regenerateAbc"
-  | "applyAbc"
   | "switchScore";
 
 export type RibbonEnabledWhen =
@@ -200,54 +198,6 @@ export function ribbonTabs(): RibbonTab[] {
             },
           ],
         },
-        {
-          id: "score",
-          label: "Score",
-          buttons: [
-            {
-              id: "switch-score",
-              label: "Switch score",
-              action: "switchScore",
-              enabledWhen: "always",
-            },
-            {
-              id: "zoom-out",
-              label: "Zoom out",
-              action: "zoomOut",
-              enabledWhen: "always",
-            },
-            {
-              id: "zoom-in",
-              label: "Zoom in",
-              action: "zoomIn",
-              enabledWhen: "always",
-            },
-            {
-              id: "print-pdf",
-              label: "Print PDF",
-              action: "printPdf",
-              enabledWhen: "always",
-            },
-          ],
-        },
-        {
-          id: "abc",
-          label: "ABC",
-          buttons: [
-            {
-              id: "regenerate-abc",
-              label: "Regenerate ABC",
-              action: "regenerateAbc",
-              enabledWhen: "always",
-            },
-            {
-              id: "apply-abc",
-              label: "Apply ABC",
-              action: "applyAbc",
-              enabledWhen: "always",
-            },
-          ],
-        },
       ],
     },
     {
@@ -317,6 +267,42 @@ export function ribbonTabs(): RibbonTab[] {
               shortcut: "Space",
               action: "inputRest",
               enabledWhen: "hasCaret",
+            },
+          ],
+        },
+      ],
+    },
+    {
+      id: "score",
+      label: "Score",
+      groups: [
+        {
+          id: "score",
+          label: "Score",
+          buttons: [
+            {
+              id: "switch-score",
+              label: "Switch score",
+              action: "switchScore",
+              enabledWhen: "always",
+            },
+            {
+              id: "zoom-out",
+              label: "Zoom out",
+              action: "zoomOut",
+              enabledWhen: "always",
+            },
+            {
+              id: "zoom-in",
+              label: "Zoom in",
+              action: "zoomIn",
+              enabledWhen: "always",
+            },
+            {
+              id: "print-pdf",
+              label: "Print PDF",
+              action: "printPdf",
+              enabledWhen: "always",
             },
           ],
         },

@@ -1416,12 +1416,6 @@ function dispatchShellAction(action: RibbonAction): void {
     case "printPdf":
       window.print();
       return;
-    case "regenerateAbc":
-      regenerateAbc();
-      return;
-    case "applyAbc":
-      void applyAbc();
-      return;
     case "switchScore":
       void switchScore();
       return;
@@ -2320,6 +2314,13 @@ $<HTMLSelectElement>("score-select").addEventListener(
 );
 
 $("btn-pdf").addEventListener("click", () => window.print());
+
+$("btn-toggle-ref").addEventListener("click", () => {
+  document.body.classList.toggle("ref-open");
+});
+$("btn-toggle-devtools").addEventListener("click", () => {
+  document.body.classList.toggle("devtools-open");
+});
 
 $("btn-export-midi").addEventListener("click", () => {
   handleExportMidi();

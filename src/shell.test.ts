@@ -64,8 +64,6 @@ const ALLOWED_RIBBON_ACTIONS = new Set<RibbonAction>([
   "zoomIn",
   "zoomOut",
   "printPdf",
-  "regenerateAbc",
-  "applyAbc",
   "switchScore",
 ]);
 
@@ -238,10 +236,10 @@ function inputStateFor(
   };
 }
 
-test("ribbonTabs exposes exactly home and noteInput", () => {
+test("ribbonTabs exposes exactly home, noteInput, and score", () => {
   assert.deepEqual(
     ribbonTabs().map((tab) => tab.id),
-    ["home", "noteInput"],
+    ["home", "noteInput", "score"],
   );
 });
 
