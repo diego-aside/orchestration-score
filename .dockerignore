@@ -1,0 +1,7 @@
+youtube-draft/venv/
+youtube-draft/jobs/
+youtube-draft/transcriptions/
+youtube-draft/__pycache__/
+**/*.pyc
+**/.pytest_cache/
+**/*cookies*
