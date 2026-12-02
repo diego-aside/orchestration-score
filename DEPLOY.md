@@ -71,7 +71,7 @@ curl https://<앱-이름>.fly.dev/health
 SIDECAR_CORS_ORIGINS=https://orchestration-score.vercel.app
 ```
 
-5. 서비스 포트가 `8787`을 가리키도록 설정하고 배포합니다.
+5. 배포합니다. Railway가 `PORT` 환경변수를 주입하면 사이드카가 자동으로 그 포트로 뜹니다 (없으면 8787). 별도 포트 설정은 필요 없습니다.
 6. Railway가 제공한 공개 HTTPS 도메인의 `/health`를 확인합니다.
 
 ## 4. 환경변수와 YouTube 쿠키
