@@ -82,6 +82,15 @@ import {
   createFloatingPanel,
   type FloatingPanelHandle,
 } from "./panels.ts";
+import {
+  createNavigatorPanel,
+  type NavigatorMeasure,
+  type NavigatorPanelHandle,
+} from "./navigator-panel.ts";
+import {
+  createTimelinePanel,
+  type TimelinePanelHandle,
+} from "./timeline-panel.ts";
 import { scoreToMidi } from "./midi.ts";
 import type { Selection } from "./selection.ts";
 import {
@@ -328,6 +337,7 @@ function setSelection(selection: Selection | null): void {
   selectionOverlay?.rebuild(currentSelection);
   log(`선택: ${selectionDescription(currentSelection)}`);
   syncShell();
+  syncNavigatorTimelineSelection();
 }
 
 /*
@@ -1081,6 +1091,7 @@ async function loadScoreFromXml(
   verify();
   await render(xml);
   rebuildCanvasInteraction(xml);
+  refreshNavigatorTimeline();
 
   $<HTMLButtonElement>("btn-edit").disabled =
     fileName !== "present-b1-2.musicxml";
@@ -1109,6 +1120,7 @@ async function renderSession(message: string): Promise<void> {
   roundTripXml = session.serialize();
   await render(roundTripXml);
   rebuildCanvasInteraction(roundTripXml);
+  refreshNavigatorTimeline();
   verify();
   log(message);
   syncShell();
@@ -1821,14 +1833,119 @@ function createShellIfReady(): void {
  * toolbar toggles in sync, so the shell header Hide/Show, the floating
  * panel close button and the toolbar toggles all agree.
  */
-type FloatingPanelId = "keypad" | "inspector" | "copilot" | "youtube";
+type FloatingPanelId =
+  | "keypad"
+  | "inspector"
+  | "copilot"
+  | "youtube"
+  | "navigator"
+  | "timeline";
 
 let floatingPanels: Partial<Record<FloatingPanelId, FloatingPanelHandle>> =
   {};
 
+let navigatorPanelHandle: NavigatorPanelHandle | null = null;
+let timelinePanelHandle: TimelinePanelHandle | null = null;
+
 function syncPanelToggle(panel: FloatingPanelId, visible: boolean): void {
   const button = document.getElementById(`btn-toggle-${panel}`);
   button?.setAttribute("aria-pressed", String(visible));
+}
+
+/*
+ * Navigator + timeline data: one summary per measure number, from the
+ * live hit-test index. Width is the widest graphical measure for that
+ * number (staves share a left edge); note count is the hit-test item
+ * count, used only as a density hint in the minimap.
+ */
+function measureSummaries(): NavigatorMeasure[] {
+  if (!canvasIndex) return [];
+
+  const byNumber = new Map<
+    string,
+    { width: number; noteCount: number }
+  >();
+  for (const measure of canvasIndex.measures) {
+    const entry = byNumber.get(measure.measureNumber) ?? {
+      width: 0,
+      noteCount: 0,
+    };
+    entry.width = Math.max(
+      entry.width,
+      measure.rect.right - measure.rect.left,
+    );
+    byNumber.set(measure.measureNumber, entry);
+  }
+  for (const item of canvasIndex.items) {
+    const entry = byNumber.get(item.measureNumber);
+    if (entry) entry.noteCount += 1;
+  }
+
+  return [...byNumber.entries()]
+    .map(([measureNumber, entry]) => ({ measureNumber, ...entry }))
+    .sort(
+      (left, right) =>
+        Number(left.measureNumber) - Number(right.measureNumber) ||
+        (left.measureNumber < right.measureNumber ? -1 : 1),
+    );
+}
+
+function selectedMeasureNumber(): string | null {
+  const selection = currentSelection;
+  if (!selection) return null;
+  if (selection.type === "measure") return selection.measureNumber;
+  if (selection.type === "range") return selection.startMeasureNumber;
+  if (
+    selection.type === "note" ||
+    selection.type === "chord" ||
+    selection.type === "rest"
+  ) {
+    return session.findItem(selection.target)?.idParts.measureNumber ?? null;
+  }
+  return null;
+}
+
+function refreshNavigatorTimeline(): void {
+  const summaries = measureSummaries();
+  navigatorPanelHandle?.refresh(summaries);
+  timelinePanelHandle?.refresh(
+    summaries.map((summary) => summary.measureNumber),
+  );
+  const selected = selectedMeasureNumber();
+  navigatorPanelHandle?.setSelected(selected);
+  timelinePanelHandle?.setSelected(selected);
+}
+
+function syncNavigatorTimelineSelection(): void {
+  const selected = selectedMeasureNumber();
+  navigatorPanelHandle?.setSelected(selected);
+  timelinePanelHandle?.setSelected(selected);
+}
+
+/*
+ * Scroll the canvas column so the measure's left edge is visible.
+ * Hit-test rects are in SVG pixel coordinates (the same space the
+ * click handler converts client points into), so the live bounding
+ * rects of the SVG and the scroll column give the offset without
+ * depending on margins, padding, or zoom.
+ */
+function scrollToMeasure(measureNumber: string): boolean {
+  const svg = renderedSvg();
+  const column = osmdHost.parentElement;
+  if (!svg || !column || !canvasIndex) return false;
+
+  const measure = canvasIndex.measures.find(
+    (candidate) => candidate.measureNumber === measureNumber,
+  );
+  if (!measure) return false;
+
+  const svgBounds = svg.getBoundingClientRect();
+  const columnBounds = column.getBoundingClientRect();
+  column.scrollLeft +=
+    svgBounds.left + measure.rect.left - columnBounds.left - 24;
+  column.scrollTop +=
+    svgBounds.top + measure.rect.top - columnBounds.top - 24;
+  return true;
 }
 
 function floatPanelsIfReady(): void {
@@ -1836,6 +1953,8 @@ function floatPanelsIfReady(): void {
   const inspector = document.getElementById("shell-inspector");
   const copilot = document.getElementById("copilot-panel");
   const youtubeRow = document.getElementById("youtube-row");
+  const navigatorHost = document.createElement("div");
+  const timelineHost = document.createElement("div");
 
   if (!keypad || !inspector || !copilot || !youtubeRow) {
     log("플로팅 패널을 만들 요소를 찾지 못함 — 도크 상태로 계속합니다.");
@@ -1902,7 +2021,51 @@ function floatPanelsIfReady(): void {
       storageKey: "orchestration-score.panel.youtube",
       onVisibilityChange: onVisibilityChange("youtube"),
     }),
+    navigator: createFloatingPanel(document, {
+      id: "navigator",
+      title: "네비게이터",
+      content: navigatorHost,
+      initialPosition: {
+        x: Math.max(16, vw / 2 - 130),
+        y: Math.max(120, vh - 220),
+      },
+      storageKey: "orchestration-score.panel.navigator",
+      onVisibilityChange: onVisibilityChange("navigator"),
+    }),
+    timeline: createFloatingPanel(document, {
+      id: "timeline",
+      title: "타임라인",
+      content: timelineHost,
+      initialPosition: {
+        x: Math.max(16, vw / 2 - 280),
+        y: 120,
+      },
+      storageKey: "orchestration-score.panel.timeline",
+      onVisibilityChange: onVisibilityChange("timeline"),
+    }),
   };
+
+  // The timeline needs room for its measure buttons in a few rows.
+  floatingPanels.timeline?.element?.style.setProperty("width", "560px");
+
+  navigatorPanelHandle = createNavigatorPanel(navigatorHost, {
+    onNavigate: (measureNumber) => {
+      scrollToMeasure(measureNumber);
+      osmdHost.focus();
+    },
+  });
+  timelinePanelHandle = createTimelinePanel(timelineHost, {
+    onSelectMeasure: (measureNumber) => {
+      setSelection({
+        type: "measure",
+        partId: session.score.parts[0]?.id ?? "P1",
+        measureNumber,
+      });
+      scrollToMeasure(measureNumber);
+      osmdHost.focus();
+    },
+  });
+  refreshNavigatorTimeline();
 
   // A restored or default position can put a tall panel (the keypad
   // with its edit and voice rows) partly below the viewport, leaving
@@ -1914,6 +2077,8 @@ function floatPanelsIfReady(): void {
     floatingPanels.inspector,
     floatingPanels.copilot,
     floatingPanels.youtube,
+    floatingPanels.navigator,
+    floatingPanels.timeline,
   ]) {
     const element = panel?.element;
     if (!element) continue;
@@ -1952,6 +2117,8 @@ function floatPanelsIfReady(): void {
   wireToggle("inspector");
   wireToggle("copilot");
   wireToggle("youtube");
+  wireToggle("navigator");
+  wireToggle("timeline");
 
   document.getElementById("btn-score-only")?.addEventListener("click", () => {
     const panels = [
@@ -1959,6 +2126,8 @@ function floatPanelsIfReady(): void {
       floatingPanels.inspector,
       floatingPanels.copilot,
       floatingPanels.youtube,
+      floatingPanels.navigator,
+      floatingPanels.timeline,
     ];
     const anyVisible = panels.some((panel) => panel?.isVisible());
     for (const panel of panels) {

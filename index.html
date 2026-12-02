@@ -759,6 +759,72 @@
       background: var(--accent-tint);
     }
 
+    /* Navigator minimap: one block per measure, bar height by density. */
+    .nav-strip {
+      display: flex;
+      align-items: flex-end;
+      gap: 2px;
+      height: 56px;
+      padding: 6px 6px 0;
+    }
+
+    .nav-measure {
+      flex: none;
+      display: flex;
+      align-items: flex-end;
+      justify-content: center;
+      height: 48px;
+      min-height: 0;
+      padding: 0;
+      border: 1px solid var(--chrome-line);
+      border-radius: 2px;
+      background: var(--chrome-light);
+      cursor: pointer;
+    }
+
+    .nav-measure span {
+      display: block;
+      width: 100%;
+      background: var(--accent-tint);
+    }
+
+    .nav-measure-active { border-color: var(--accent); }
+
+    .nav-measure-active span { background: var(--accent); }
+
+    .nav-label {
+      margin: 0;
+      padding: 4px 6px 6px;
+      font-size: 11px;
+      color: var(--ink-soft);
+    }
+
+    /* Timeline: measure buttons in order; click selects the measure. */
+    .tl-strip {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 2px;
+      padding: 6px;
+    }
+
+    .tl-measure {
+      min-width: 28px;
+      min-height: 0;
+      padding: 2px 4px;
+      border: 1px solid var(--chrome-line);
+      border-radius: 2px;
+      background: var(--chrome-light);
+      color: var(--ink);
+      font-size: 11px;
+      cursor: pointer;
+    }
+
+    .tl-measure-active {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: var(--accent-ink);
+    }
+
     /* Panels are floating: the dock containers are empty. */
     body.floating-panels .right-dock { display: none; }
 
@@ -988,6 +1054,8 @@
       <button id="btn-toggle-inspector" class="toolbar-toggle" type="button" aria-pressed="true">인스펙터</button>
       <button id="btn-toggle-copilot" class="toolbar-toggle" type="button" aria-pressed="true">코파일럿</button>
       <button id="btn-toggle-youtube" class="toolbar-toggle" type="button" aria-pressed="true">유튜브 초안</button>
+      <button id="btn-toggle-navigator" class="toolbar-toggle" type="button" aria-pressed="true">네비게이터</button>
+      <button id="btn-toggle-timeline" class="toolbar-toggle" type="button" aria-pressed="true">타임라인</button>
       <button id="btn-score-only" type="button">악보만 보기</button>
     </div>
 
