@@ -12,11 +12,8 @@ export function resolveSidecarBaseUrl(
   return configuredUrl.replace(/\/+$/, '');
 }
 
-const viteEnv = (
-  import.meta as ImportMeta & {
-    env?: Record<string, string | undefined>;
-  }
-)?.env;
+const viteEnv: Record<string, string | undefined> | undefined =
+  import.meta.env;
 
 export const SIDECAR_BASE_URL = resolveSidecarBaseUrl(viteEnv);
 
