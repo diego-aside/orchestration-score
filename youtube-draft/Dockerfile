@@ -7,7 +7,11 @@ RUN apt-get update \
 WORKDIR /app
 
 COPY youtube-draft/requirements.txt ./requirements.txt
-RUN pip install --no-cache-dir -r requirements.txt
+# basic-pitch is installed --no-deps first: its plain install pulls
+# tensorflow<2.15.1, which has no Python 3.12 wheel (and TensorFlow is
+# never imported at runtime — inference runs on the bundled ONNX model).
+RUN pip install --no-cache-dir --no-deps "basic-pitch==0.4.0" \
+    && pip install --no-cache-dir -r requirements.txt
 
 COPY youtube-draft/youtube_draft ./youtube_draft
 

@@ -1,12 +1,19 @@
 yt-dlp>=2024.1
-# basic-pitch: install with --no-deps on Python 3.12 — the plain install
-# fails because basic-pitch 0.4.0 pins tensorflow<2.15.1, which has no
-# Python 3.12 wheel. Inference runs on the bundled ONNX model instead:
+# basic-pitch is NOT listed here: it is installed --no-deps in the
+# Dockerfile (plain install fails — basic-pitch 0.4.0 pins
+# tensorflow<2.15.1, which has no Python 3.12 wheel). Inference runs on
+# the bundled ONNX model instead, so the runtime needs onnxruntime plus
+# the packages basic-pitch/librosa import at runtime:
 #   venv/bin/pip install "basic-pitch==0.4.0" --no-deps
 #   venv/bin/pip install onnxruntime librosa pretty_midi resampy scikit-learn scipy mir-eval
 # (mir-eval is a runtime import of basic-pitch's note_creation module,
 # not just an evaluation dependency.)
-basic-pitch>=0.4.0
+onnxruntime>=1.32
+librosa>=1.0.1
+resampy>=0.4.3
+scikit-learn>=1.9.1
+scipy>=1.18
+mir-eval>=0.8.2
 pretty_midi>=0.2.10
 music21>=9.0
 fastapi>=0.165.0
