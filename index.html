@@ -1,0 +1,181 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="theme-color" content="#111111" />
+  <link rel="manifest" href="/manifest.webmanifest" />
+  <title>PoC-01 OSMD + MusicXML 왕복</title>
+  <style>
+    body { font-family: sans-serif; margin: 0; }
+    #banner { background: #b00020; color: #fff; padding: 8px 16px; font-weight: bold; }
+    main { display: flex; gap: 16px; padding: 16px; align-items: flex-start; }
+    .col { flex: 1; min-width: 0; }
+    #shell-keypad { width: 200px; flex: none; }
+    #shell-inspector { width: 280px; flex: none; }
+    #copilot-panel { width: 320px; flex: none; }
+    /* e5 copilot panel (right-side chat panel). Plain functional styling. */
+    .cp-root { border: 1px solid #ccc; border-radius: 4px; background: #fff; display: flex; flex-direction: column; max-height: calc(100vh - 220px); position: sticky; top: 16px; }
+    .cp-header { display: flex; justify-content: space-between; align-items: center; padding: 6px 8px; border-bottom: 1px solid #ddd; }
+    .cp-title { font-weight: bold; font-size: 13px; }
+    .cp-pending { font-size: 11px; color: #0066ff; }
+    .cp-context { font-size: 11px; color: #666; padding: 6px 8px; border-bottom: 1px solid #eee; }
+    .cp-messages { flex: 1; overflow-y: auto; padding: 8px; display: flex; flex-direction: column; gap: 8px; min-height: 200px; }
+    .cp-message { padding: 6px 8px; border-radius: 4px; font-size: 13px; }
+    .cp-message-user { background: #eef4ff; margin-left: 24px; }
+    .cp-message-assistant { background: #f4f4f4; margin-right: 24px; }
+    .cp-message-system { background: #fff8e6; color: #666; font-size: 12px; }
+    .cp-message-text { white-space: pre-wrap; word-break: break-word; }
+    .cp-patch { margin-top: 6px; border: 1px solid #ccc; border-radius: 4px; padding: 6px; background: #fff; }
+    .cp-patch-title { font-weight: bold; font-size: 13px; }
+    .cp-patch-detail { font-size: 12px; color: #555; margin-top: 2px; }
+    .cp-patch-actions { display: flex; gap: 6px; margin-top: 6px; }
+    .cp-patch-approve, .cp-patch-cancel { padding: 4px 10px; border: 1px solid #ccc; border-radius: 4px; background: #fff; cursor: pointer; font: inherit; font-size: 12px; }
+    .cp-patch-approve { background: #0066ff; color: #fff; border-color: #0066ff; }
+    .cp-patch-status { font-size: 12px; color: #0a7d2c; margin-top: 4px; }
+    .cp-examples { display: flex; gap: 6px; padding: 8px; border-top: 1px solid #eee; flex-wrap: wrap; }
+    .cp-example-button { padding: 4px 8px; border: 1px solid #ccc; border-radius: 4px; background: #fff; cursor: pointer; font: inherit; font-size: 12px; }
+    .cp-composer { display: flex; gap: 6px; padding: 8px; border-top: 1px solid #ddd; }
+    .cp-textarea { flex: 1; min-height: 44px; font: inherit; font-size: 12px; font-family: monospace; padding: 4px; border: 1px solid #999; border-radius: 3px; resize: vertical; }
+    .cp-send-button { padding: 4px 12px; border: 1px solid #0066ff; border-radius: 4px; background: #0066ff; color: #fff; cursor: pointer; font: inherit; font-size: 13px; }
+    .cp-send-button:disabled { opacity: 0.45; cursor: default; }
+    /* e4 shell (Sibelius-style ribbon / keypad / inspector / status bar).
+       Plain functional styling; no copied trade dress. */
+    .sh-ribbon { border-bottom: 1px solid #ccc; background: #f8f8f8; }
+    .sh-ribbon-tabs { display: flex; gap: 4px; padding: 4px 8px 0; }
+    .sh-ribbon-tab { padding: 6px 12px; border: 1px solid transparent; border-bottom: none; background: none; cursor: pointer; font: inherit; }
+    .sh-tab-active { background: #fff; border-color: #ccc; font-weight: bold; }
+    .sh-ribbon-content { display: flex; gap: 16px; padding: 8px 12px; background: #fff; border-top: 1px solid #ccc; flex-wrap: wrap; }
+    .sh-ribbon-group { display: flex; flex-direction: column; gap: 4px; }
+    .sh-ribbon-group-buttons { display: flex; gap: 4px; flex-wrap: wrap; }
+    .sh-ribbon-group-label { font-size: 11px; color: #666; text-align: center; }
+    .sh-button { min-height: 34px; padding: 4px 10px; border: 1px solid #ccc; border-radius: 4px; background: #fff; cursor: pointer; font: inherit; font-size: 13px; }
+    .sh-button:hover:not(:disabled) { background: #eef4ff; border-color: #0066ff; }
+    .sh-button-active { background: #0066ff; color: #fff; border-color: #0066ff; }
+    .sh-button-disabled { opacity: 0.45; cursor: default; }
+    .sh-button-label { display: inline; }
+    .sh-shortcut { display: block; font-size: 10px; color: #888; }
+    .sh-button-active .sh-shortcut { color: #cfe0ff; }
+    .sh-panel-header { display: flex; justify-content: space-between; align-items: center; padding: 6px 8px; border-bottom: 1px solid #ddd; }
+    .sh-panel-title { font-weight: bold; font-size: 13px; }
+    .sh-panel-toggle { padding: 2px 8px; border: 1px solid #ccc; border-radius: 3px; background: #fff; cursor: pointer; font: inherit; font-size: 12px; }
+    .sh-panel-hidden { display: none !important; }
+    .sh-keypad { border: 1px solid #ccc; border-radius: 4px; background: #fff; }
+    .sh-keypad-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 6px; padding: 8px; }
+    .sh-keypad-button { min-height: 34px; padding: 4px 6px; border: 1px solid #ccc; border-radius: 4px; background: #fff; cursor: pointer; font: inherit; font-size: 13px; }
+    .sh-keypad-button:hover { background: #eef4ff; border-color: #0066ff; }
+    .sh-keypad-button.sh-button-active, .sh-keypad-button.sh-button-active:hover { background: #0066ff; color: #fff; border-color: #0066ff; }
+    .sh-inspector { border: 1px solid #ccc; border-radius: 4px; background: #fff; }
+    .sh-inspector-empty { color: #888; padding: 8px; margin: 0; }
+    .sh-inspector-title { font-size: 14px; padding: 8px; margin: 0; }
+    .sh-inspector-rows { padding: 4px 8px 8px; display: flex; flex-direction: column; gap: 6px; }
+    .sh-inspector-row { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+    .sh-inspector-label { width: 80px; flex: none; font-size: 12px; color: #555; }
+    .sh-inspector-value { font-size: 13px; }
+    .sh-inspector-editor { font: inherit; font-size: 13px; padding: 2px 4px; border: 1px solid #999; border-radius: 3px; max-width: 140px; }
+    .sh-inspector-hint { font-size: 11px; color: #888; width: 100%; }
+    .sh-status { display: flex; border-top: 1px solid #ccc; background: #f8f8f8; font-size: 12px; flex-wrap: wrap; }
+    .sh-status-segment { padding: 4px 12px; border-right: 1px solid #ddd; white-space: nowrap; }
+    .pwa-update-banner { display: flex; align-items: center; justify-content: center; gap: 12px; padding: 8px 16px; border-top: 1px solid #ccc; background: #fff8e6; font-size: 13px; }
+    .pwa-update-banner[hidden] { display: none; }
+    .pwa-update-apply { padding: 4px 10px; border: 1px solid #0066ff; border-radius: 4px; background: #0066ff; color: #fff; cursor: pointer; font: inherit; font-size: 12px; }
+    #ref { max-width: 100%; border: 1px solid #ccc; }
+    #verify { padding: 16px; border-top: 2px solid #333; }
+    .pass { color: #0a7d2c; font-weight: bold; }
+    .fail { color: #b00020; font-weight: bold; }
+    @page { size: A4 landscape; margin: 10mm; }
+    @media print {
+      body > *:not(main):not(script), main > .col:not(:first-child), main > #shell-keypad, main > #shell-inspector, main > #copilot-panel, #banner, #file-row, #youtube-row, .col h3 { display: none !important; }
+      main { display: block; padding: 0; }
+      #osmd svg { max-width: 100%; height: auto; page-break-inside: avoid; }
+      /* 단일 SVG는 페이지보다 커서 avoid가 무력 → 시스템별 SVG 슬라이스만 인쇄 */
+      #osmd svg:not(.print-system) { display: none !important; }
+      #osmd #osmd-print { display: block; }
+      #osmd svg.print-system { display: block; break-inside: avoid; page-break-inside: avoid; }
+    }
+    /* e6 file workflow panel (recovery banner + recent files). Plain functional styling. */
+    .fp-recovery-banner { border: 1px solid #b00020; border-radius: 4px; background: #fff8e6; padding: 8px 12px; }
+    .fp-recovery-title { font-weight: bold; font-size: 13px; margin: 0 0 4px; }
+    .fp-recovery-details { display: flex; gap: 12px; font-size: 12px; color: #555; }
+    .fp-recovery-actions { display: flex; gap: 6px; margin-top: 8px; }
+    .fp-recovery-restore-button, .fp-recovery-discard-button { padding: 4px 10px; border: 1px solid #ccc; border-radius: 4px; background: #fff; cursor: pointer; font: inherit; font-size: 12px; }
+    .fp-recovery-restore-button { background: #0066ff; color: #fff; border-color: #0066ff; }
+    .fp-recent-files { border: 1px solid #ccc; border-radius: 4px; background: #fff; padding: 8px 12px; }
+    .fp-recent-header { font-size: 13px; margin: 0 0 4px; }
+    .fp-recent-hint { font-size: 11px; color: #666; margin: 0 0 6px; }
+    .fp-recent-entries { display: flex; flex-direction: column; gap: 4px; }
+    .fp-recent-entry-button { padding: 4px 8px; border: 1px solid #ccc; border-radius: 4px; background: #fff; cursor: pointer; font: inherit; font-size: 12px; text-align: left; }
+    .fp-recent-empty { font-size: 12px; color: #888; margin: 0; }
+    /* y5 YouTube draft panel. Plain functional styling. */
+    .yt-panel { border: 1px solid #ccc; border-radius: 4px; background: #fff; padding: 8px 12px; }
+    .yt-controls { display: flex; gap: 6px; flex-wrap: wrap; }
+    .yt-url-input { flex: 1; min-width: 240px; font: inherit; font-size: 13px; padding: 4px 8px; border: 1px solid #999; border-radius: 3px; }
+    .yt-tempo-input { width: 140px; font: inherit; font-size: 13px; padding: 4px 8px; border: 1px solid #999; border-radius: 3px; }
+    .yt-create-button { padding: 4px 12px; border: 1px solid #0066ff; border-radius: 4px; background: #0066ff; color: #fff; cursor: pointer; font: inherit; font-size: 13px; }
+    .yt-create-button:disabled { opacity: 0.45; cursor: default; }
+    .yt-status { font-size: 12px; color: #555; margin: 6px 0 0; }
+    #osmd-print { display: none; }
+    pre { background: #f4f4f4; padding: 8px; white-space: pre-wrap; }
+  </style>
+</head>
+<body>
+  <div id="banner">전사 초안 — 검수 전 (DRAFT)</div>
+  <div id="toolbar" style="padding:8px 16px">
+    <label>악보 선택:
+      <select id="score-select">
+        <option value="/present-b1-2.musicxml">1-2마디 (present-b1-2)</option>
+        <option value="/satb-bars31-57.musicxml">31-57마디 (satb-bars31-57, 3파트)</option>
+      </select>
+    </label>
+    <button id="btn-pdf">PDF 출력 (인쇄 대화상자 → “PDF로 저장”)</button>
+    <button id="btn-export-midi">MIDI 내보내기</button>
+    <button id="btn-export-png">PNG 내보내기</button>
+    <span style="margin-left: 16px">
+      <button id="btn-file-open">열기</button>
+      <button id="btn-file-save">저장</button>
+      <button id="btn-file-save-as">다른 이름 저장</button>
+      <button id="btn-file-new">새로 만들기</button>
+    </span>
+    <span id="file-name" style="margin-left: 12px; font-weight: bold"></span>
+    <span id="file-dirty" style="margin-left: 8px; color: #b00020"></span>
+    <input type="file" id="file-open-input" accept=".musicxml,.xml" hidden />
+  </div>
+  <div id="file-row" style="padding: 0 16px 8px; display: flex; gap: 16px; align-items: flex-start">
+    <div id="file-recovery-banner" style="flex: 1"></div>
+    <div id="file-recent-list" style="flex: 1"></div>
+  </div>
+  <div id="youtube-row" style="padding: 0 16px 8px">
+    <div id="youtube-panel"></div>
+  </div>
+  <div id="shell-ribbon"></div>
+  <main>
+    <div id="shell-keypad"></div>
+    <div class="col"><h3>OSMD 렌더</h3><div id="osmd"></div></div>
+    <div class="col"><h3>원본 스캔 1쪽</h3><img id="ref" src="/reference-p1.png" alt="원본 스캔 1쪽" /></div>
+    <div id="shell-inspector"></div>
+    <div id="copilot-panel"></div>
+  </main>
+  <div id="pwa-update-banner" class="pwa-update-banner" hidden>
+    <span>새 버전을 사용할 수 있습니다.</span>
+    <button id="pwa-update-apply" class="pwa-update-apply" type="button">업데이트 적용</button>
+  </div>
+  <div id="shell-status"></div>
+  <section id="verify">
+    <h3>검증 패널</h3>
+    <p>(a) 왕복 비교: <span id="rt-status">…</span></p>
+    <pre id="rt-detail"></pre>
+    <p>
+      <button id="btn-rerender">(b) 왕복 후 다시 렌더링</button>
+      <button id="btn-edit">(c) 편집 데모: 2마디 Bb4 → A4로 바꾸기</button>
+    </p>
+    <h3>ABC 코드 패널</h3>
+    <textarea id="abc-text" rows="14" style="width:100%;font-family:monospace" spellcheck="false"></textarea>
+    <p>
+      <button id="btn-abc-apply">적용</button>
+      <button id="btn-abc-regen">모델에서 ABC 다시 생성</button>
+    </p>
+    <pre id="log"></pre>
+  </section>
+  <script type="module" src="/src/main.ts"></script>
+</body>
+</html>

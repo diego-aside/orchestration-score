@@ -1,0 +1,2773 @@
+import { OpenSheetMusicDisplay } from "opensheetmusicdisplay";
+import {
+  parseMusicXML,
+  pitchedNotes,
+  pitchName,
+  voiceTotals,
+  type Score,
+} from "./musicxml.ts";
+import { abcToModel, modelToABC, ABCError } from "./abc.ts";
+import { DocumentSession } from "./document.ts";
+import {
+  createAgentSession,
+  handle as handleAgent,
+  type AgentRequest,
+  type AgentResponse,
+  type AgentSession,
+} from "./agent.ts";
+import type {
+  EditorCommandEnvelope,
+  SetAccidentalCommand,
+  SetPitchCommand,
+} from "./commands.ts";
+import {
+  applyKeypadAction,
+  buildStatusSegments,
+  createInitialShellState,
+  createShell,
+  keypadButtons,
+  type InspectorEditValue,
+  type RibbonAction,
+  type ShellHandle,
+  type ShellState,
+} from "./shell.ts";
+import {
+  applyPatch,
+  buildCopilotContext,
+  cancelPatch,
+  createCopilotSession,
+  proposePatch,
+  type CopilotSession,
+} from "./copilot.ts";
+import {
+  createCopilotPanel,
+  type CopilotPanelHandle,
+} from "./copilot-panel.ts";
+import {
+  createPwaWiring,
+  type PwaWiringHandle,
+} from "./pwa-wiring.ts";
+import {
+  buildRecoverySnapshot,
+  initialFileState,
+  isDirty,
+  isRecoveryNewer,
+  markSaved,
+  markSavedAs,
+  newScoreXml,
+  openDecision,
+  parseOpenedFile,
+  parseRecoverySnapshot,
+  pushRecent,
+  sanitizeFileName,
+  suggestFileName,
+  type FileWorkflowState,
+  type RecentFileEntry,
+  type RecoverySnapshot,
+} from "./files.ts";
+import {
+  createRecentFilesList,
+  createRecoveryBanner,
+  type RecentFilesHandle,
+  type RecoveryBannerHandle,
+} from "./files-panel.ts";
+import { checkSidecarHealth } from "./youtube-client.ts";
+import {
+  createYoutubePanel,
+  type YoutubePanelHandle,
+} from "./youtube-panel.ts";
+import { scoreToMidi } from "./midi.ts";
+import type { Selection } from "./selection.ts";
+import {
+  adaptOSMDGraphicSheet,
+  buildHitTestIndex,
+  createSelectionOverlay,
+  hitTest,
+  navigateSelection,
+  rectsForSelection,
+  selectionForClick,
+  selectionForMeasureDrag,
+  type CanvasPoint,
+  type CanvasRect,
+  type HitTestIndex,
+  type OverlayHandle,
+} from "./canvas.ts";
+import {
+  actionForKey,
+  caretFromPoint,
+  caretFromSelection,
+  durationDivisions,
+  enterPitch,
+  enterRest,
+  isInputKey,
+  moveCaret,
+  setDuration,
+  type GeometryProvider,
+  type InputCaret,
+  type InputState,
+  type NoteType,
+  type StaffGeometry,
+} from "./input.ts";
+
+/**
+ * Input-mode state machine
+ *
+ * Selection mode:
+ * - inputState === null.
+ * - Click, double-click, drag, and navigation keys use the existing selection
+ *   behavior.
+ * - An input key with a current selection derives an InputCaret from that
+ *   selection and applies the key in the same keydown.
+ * - An input key without a selection only logs a placement hint.
+ * - Alt+click places an input caret directly without replacing the selection.
+ *
+ * Input mode:
+ * - inputState contains the sole active caret.
+ * - Input keys update duration/accidental state or enter a note/rest.
+ * - Arrow keys, Home, and End move the caret through DocumentIndex.
+ * - Escape clears the caret while preserving the selection.
+ * - A plain click clears the caret before applying normal selection behavior.
+ * - Undo and redo preserve the caret when its measure/lane still resolves.
+ *
+ * After every document command OSMD, the hit-test index, selection overlay,
+ * geometry provider, and caret indicator are rebuilt.
+ */
+
+const $ = <T extends HTMLElement>(id: string) =>
+  document.getElementById(id) as T;
+
+const osmdHost = $("osmd");
+const osmd = new OpenSheetMusicDisplay(osmdHost, {
+  autoResize: false,
+  drawTitle: true,
+});
+
+let session: DocumentSession;
+let agentSession: AgentSession | null = null;
+let roundTripXml = "";
+let currentSelection: Selection | null = null;
+let canvasIndex: HitTestIndex | null = null;
+let selectionOverlay: OverlayHandle | null = null;
+let geometryProvider: GeometryProvider = () => null;
+let inputState: InputState | null = null;
+let currentDivisions = 1;
+let caretElement: HTMLDivElement | null = null;
+
+/* e4 shell state (D23: undo/redo availability is read from the session —
+ * session.canUndo / session.canRedo — not tracked with counters). */
+let shellState: ShellState = createInitialShellState();
+let shellHandle: ShellHandle | null = null;
+let pwaWiring: PwaWiringHandle | null = null;
+let copilotPanel: CopilotPanelHandle | null = null;
+let copilot: CopilotSession | null = null;
+let copilotMessageCounter = 0;
+
+// e6 file workflow (P06): local files first — File System Access API with a
+// download fallback (D34), recovery snapshot in localStorage (D35), dirty =
+// session.revision !== savedRevision (D36).
+const RECOVERY_KEY = "orchestration-score.recovery.v1";
+const RECENT_KEY = "orchestration-score.recent.v1";
+const AUTOSAVE_DELAY_MS = 500;
+const MUSICXML_PICKER_TYPES = [
+  {
+    description: "MusicXML",
+    accept: { "application/xml": [".musicxml", ".xml"] },
+  },
+];
+
+declare global {
+  interface Window {
+    showOpenFilePicker?: (options?: {
+      types?: Array<{
+        description?: string;
+        accept: Record<string, string[]>;
+      }>;
+      multiple?: boolean;
+    }) => Promise<FileSystemFileHandle[]>;
+    showSaveFilePicker?: (options?: {
+      types?: Array<{
+        description?: string;
+        accept: Record<string, string[]>;
+      }>;
+      suggestedName?: string;
+    }) => Promise<FileSystemFileHandle>;
+  }
+}
+
+let fileState: FileWorkflowState | null = null;
+let fileHandle: FileSystemFileHandle | null = null;
+let recoveryBanner: RecoveryBannerHandle | null = null;
+let recentFilesList: RecentFilesHandle | null = null;
+let youtubePanel: YoutubePanelHandle | null = null;
+let recentEntries: RecentFileEntry[] = [];
+let autosaveTimer: number | undefined;
+
+const ZOOM_STEP = 0.25;
+const ZOOM_MIN = 0.5;
+const ZOOM_MAX = 2.0;
+let currentZoom = 1;
+
+interface PointerDragState {
+  pointerId: number;
+  start: CanvasPoint;
+  clientX: number;
+  clientY: number;
+}
+
+interface RuntimeKeyInstruction {
+  keyType: number;
+}
+
+interface RuntimeInstructionEntry {
+  instructions?: unknown[];
+}
+
+interface RuntimeSourceMeasure {
+  MeasureNumberXML?: string | number;
+  firstInstructionsStaffEntries?: RuntimeInstructionEntry[];
+  duration?: {
+    wholeValue?: number;
+    realValue?: number;
+  };
+}
+
+interface RuntimeClef {
+  clefType?: number;
+}
+
+interface RuntimeStaffMeasure {
+  InitiallyActiveClef?: RuntimeClef;
+}
+
+interface RuntimeStaffLine {
+  PositionAndShape?: {
+    AbsolutePosition?: {
+      y?: number;
+    };
+  };
+  staffHeight?: number;
+  measures?: RuntimeStaffMeasure[];
+}
+
+interface RuntimeInstrument {
+  id?: number;
+}
+
+interface RuntimeStaff {
+  parentInstrument?: RuntimeInstrument;
+}
+
+interface RuntimeGraphicalMeasure {
+  parentSourceMeasure?: RuntimeSourceMeasure;
+  parentStaff?: RuntimeStaff;
+}
+
+interface RuntimeSystem {
+  staffLines?: RuntimeStaffLine[];
+  graphicalMeasures?: RuntimeGraphicalMeasure[][];
+}
+
+interface RuntimePage {
+  MusicSystems?: RuntimeSystem[];
+}
+
+let pointerDrag: PointerDragState | null = null;
+let suppressNextClick = false;
+
+const DRAG_THRESHOLD_PX = 4;
+
+export function getSelection(): Selection | null {
+  return currentSelection;
+}
+
+const log = (msg: string) => {
+  $("log").textContent = `${msg}\n\n${$("log").textContent}`;
+};
+
+function selectionDescription(selection: Selection | null): string {
+  if (!selection) return "cleared";
+
+  switch (selection.type) {
+    case "note":
+    case "chord":
+    case "rest":
+      return `${selection.type} ${selection.target}`;
+
+    case "measure":
+      return `measure ${selection.partId}:${selection.measureNumber}`;
+
+    case "range":
+      return (
+        `range ${selection.partId}:` +
+        `${selection.startMeasureNumber}-${selection.endMeasureNumber}` +
+        ` staff=${selection.staff} voice=${selection.voice}`
+      );
+
+    case "part":
+      return `part ${selection.partId}`;
+  }
+}
+
+function caretDescription(state: InputState): string {
+  const caret = state.caret;
+  return (
+    `${caret.partId}:${caret.measureNumber} ` +
+    `staff=${caret.staff} voice=${caret.voice} onset=${caret.onset}`
+  );
+}
+
+function setSelection(selection: Selection | null): void {
+  currentSelection = selection;
+  selectionOverlay?.rebuild(currentSelection);
+  log(`선택: ${selectionDescription(currentSelection)}`);
+  syncShell();
+}
+
+/*
+ * Shell sync (e4): push the live editor state into the Sibelius-style
+ * shell. Called after every render, selection change, input action,
+ * undo/redo, zoom change, and score switch. No-ops until the shell is
+ * mounted. The keypad mirror is authoritative from the live InputState
+ * when a caret exists; when the caret is gone it keeps the last duration
+ * (the pending duration for the next caret).
+ */
+function syncShell(): void {
+  if (shellHandle) {
+  shellState = {
+    ...shellState,
+    keypad: inputState
+      ? {
+          currentType: inputState.currentType,
+          currentDots:
+            inputState.currentDots === 1
+              ? 1
+              : inputState.currentDots === 2
+                ? 2
+                : 0,
+          pendingAlter: inputState.pendingAlter,
+        }
+      : shellState.keypad,
+    inspector: { selection: currentSelection },
+  };
+  shellHandle.setSelection(currentSelection, session.index);
+  shellHandle.setState(shellState);
+  const statusSegments = buildStatusSegments({
+    selection: currentSelection,
+    inputState,
+    revision: session.revision,
+    knownViolations: session.validate().length,
+    zoom: osmd.zoom,
+    divisions: currentDivisions,
+  });
+  statusSegments.push({
+    id: "pwa-version",
+    text: pwaWiring ? pwaWiring.versionText() : "PWA off",
+  });
+  shellHandle.setStatus(statusSegments);
+  shellHandle.setUndoRedo(session.canUndo, session.canRedo);
+  }
+  syncCopilotPanel();
+}
+
+function clearInputCaret(reason: string): void {
+  if (!inputState) return;
+
+  inputState = null;
+  rebuildCaretIndicator();
+  log(`입력 커서 해제: ${reason}`);
+  syncShell();
+}
+
+function musicXmlDivisions(xml: string): number {
+  const match = xml.match(
+    /<(?:[\w.-]+:)?divisions\b[^>]*>\s*(\d+)\s*<\/(?:[\w.-]+:)?divisions\s*>/i,
+  );
+  const value = match ? Number(match[1]) : 1;
+  return Number.isSafeInteger(value) && value > 0 ? value : 1;
+}
+
+function firstMusicXmlFifths(xml: string): number {
+  const match = xml.match(
+    /<(?:[\w.-]+:)?fifths\b[^>]*>\s*(-?\d+)\s*<\/(?:[\w.-]+:)?fifths\s*>/i,
+  );
+  const value = match ? Number(match[1]) : 0;
+  return Number.isSafeInteger(value) ? value : 0;
+}
+
+// D48: MIDI tempo is the score's first <per-minute> metronome mark, or 120
+// when the score carries none (the golden sample has no metronome mark).
+function scoreTempoBpm(xml: string): number {
+  const match = xml.match(
+    /<(?:[\w.-]+:)?per-minute\b[^>]*>\s*(\d+)\s*<\/(?:[\w.-]+:)?per-minute\s*>/i,
+  );
+  const value = match ? Number(match[1]) : 120;
+  return Number.isSafeInteger(value) && value > 0 && value <= 1000
+    ? value
+    : 120;
+}
+
+function renderedSvg(): SVGSVGElement | null {
+  return osmdHost.querySelector<SVGSVGElement>(
+    ":scope > div > svg, :scope > svg",
+  );
+}
+
+function pointerToSvgPoint(
+  clientX: number,
+  clientY: number,
+): CanvasPoint | null {
+  const svg = renderedSvg();
+  if (!svg) return null;
+
+  const bounds = svg.getBoundingClientRect();
+  return {
+    x: clientX - bounds.left,
+    y: clientY - bounds.top,
+  };
+}
+
+function translateRect(
+  rect: CanvasRect,
+  x: number,
+  y: number,
+): CanvasRect {
+  return {
+    left: rect.left + x,
+    top: rect.top + y,
+    right: rect.right + x,
+    bottom: rect.bottom + y,
+  };
+}
+
+/*
+ * adaptOSMDGraphicSheet() produces SVG-local rectangles, while
+ * createSelectionOverlay() positions highlights from viewport rectangles
+ * relative to its container. Keep hit testing SVG-local and give the overlay
+ * a translated, otherwise identical index.
+ */
+function indexForOverlay(
+  index: HitTestIndex,
+  svgBounds: DOMRect,
+): HitTestIndex {
+  const items = index.items.map((item) => ({
+    ...item,
+    rect: translateRect(item.rect, svgBounds.left, svgBounds.top),
+  }));
+  const itemById = new Map(items.map((item) => [item.id, item]));
+  const measures = index.measures.map((measure) => ({
+    ...measure,
+    rect: translateRect(
+      measure.rect,
+      svgBounds.left,
+      svgBounds.top,
+    ),
+  }));
+
+  return {
+    items,
+    measures,
+    itemById,
+    documentOrder: [...index.documentOrder],
+  };
+}
+
+function selectionStillResolves(
+  index: HitTestIndex,
+  selection: Selection | null,
+): boolean {
+  return (
+    selection === null ||
+    rectsForSelection(index, selection).length > 0
+  );
+}
+
+function runtimeSystems(): RuntimeSystem[] {
+  // OSMD's MusicSystem declares staffLines protected, so the structural
+  // RuntimeSystem type cannot be reached by a direct cast; go through
+  // unknown. Runtime access to staffLines works (verified by probe).
+  const pages = osmd.GraphicSheet?.MusicPages as unknown as
+    | RuntimePage[]
+    | undefined;
+
+  return (pages ?? []).flatMap(
+    (page) => page.MusicSystems ?? [],
+  );
+}
+
+function isRuntimeKeyInstruction(
+  value: unknown,
+): value is RuntimeKeyInstruction {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    "keyType" in value &&
+    typeof (value as { keyType?: unknown }).keyType === "number"
+  );
+}
+
+/*
+ * OSMD exposes one StaffLine per rendered part in the current scores. This
+ * maps system.staffLines[partIndex] to the part-list index. A multi-staff
+ * instrument would require a richer part/staff mapping.
+ */
+function buildGeometryProvider(
+  display: OpenSheetMusicDisplay,
+  partIds: string[],
+): GeometryProvider {
+  const unit = 10 * display.zoom;
+  const fallbackFifths = firstMusicXmlFifths(roundTripXml);
+  const loggedFallbacks = new Set<string>();
+
+  return (
+    partId: string,
+    measureNumber: string,
+    staff: number,
+  ): StaffGeometry | null => {
+    if (staff < 1) return null;
+
+    const partIndex = partIds.indexOf(partId);
+    if (partIndex < 0) return null;
+
+    for (const system of runtimeSystems()) {
+      const groups = system.graphicalMeasures ?? [];
+
+      for (let groupIndex = 0; groupIndex < groups.length; groupIndex += 1) {
+        const group = groups[groupIndex] ?? [];
+        const graphicalMeasure = group.find((candidate) => {
+          const candidateNumber =
+            candidate.parentSourceMeasure?.MeasureNumberXML;
+          const instrumentId =
+            candidate.parentStaff?.parentInstrument?.id;
+
+          return (
+            String(candidateNumber) === measureNumber &&
+            instrumentId === partIndex
+          );
+        });
+
+        if (!graphicalMeasure) continue;
+
+        const staffLine = system.staffLines?.[partIndex];
+        const topY =
+          staffLine?.PositionAndShape?.AbsolutePosition?.y;
+        const staffHeight = staffLine?.staffHeight;
+        const clefType =
+          staffLine?.measures?.[groupIndex]
+            ?.InitiallyActiveClef?.clefType;
+
+        if (
+          typeof topY !== "number" ||
+          typeof staffHeight !== "number" ||
+          staffHeight <= 0
+        ) {
+          return null;
+        }
+
+        const instructions =
+          graphicalMeasure.parentSourceMeasure
+            ?.firstInstructionsStaffEntries?.[partIndex]
+            ?.instructions ?? [];
+        const keyInstruction = instructions.find(
+          isRuntimeKeyInstruction,
+        );
+        let fifths = keyInstruction?.keyType;
+
+        if (typeof fifths !== "number") {
+          fifths = fallbackFifths;
+          const fallbackKey =
+            `${partId}:${measureNumber}:${staff}`;
+
+          if (!loggedFallbacks.has(fallbackKey)) {
+            loggedFallbacks.add(fallbackKey);
+            log(
+              `조표 fallback: ${fallbackKey}, fifths=${fifths}`,
+            );
+          }
+        }
+
+        return {
+          topLineY: topY * unit,
+          lineGap: (staffHeight / 4) * unit,
+          clef: clefType === 0 ? "treble" : "bass",
+          fifths,
+        };
+      }
+    }
+
+    return null;
+  };
+}
+
+function measureCapacity(
+  partId: string,
+  measureNumber: string,
+): number | null {
+  const partIndex = session.score.parts.findIndex(
+    (part) => part.id === partId,
+  );
+  if (partIndex < 0) return null;
+
+  for (const system of runtimeSystems()) {
+    for (const group of system.graphicalMeasures ?? []) {
+      const graphicalMeasure = group.find((candidate) => {
+        return (
+          String(
+            candidate.parentSourceMeasure?.MeasureNumberXML,
+          ) === measureNumber &&
+          candidate.parentStaff?.parentInstrument?.id === partIndex
+        );
+      });
+      const duration =
+        graphicalMeasure?.parentSourceMeasure?.duration;
+      const wholeValue =
+        duration?.wholeValue ?? duration?.realValue;
+
+      if (
+        typeof wholeValue === "number" &&
+        Number.isFinite(wholeValue) &&
+        wholeValue > 0
+      ) {
+        return wholeValue * currentDivisions * 4;
+      }
+    }
+  }
+
+  return null;
+}
+
+function partMeasureNumbers(partId: string): string[] {
+  return (
+    session.score.parts.find((part) => part.id === partId)
+      ?.measures.map((measure) => measure.number) ?? []
+  );
+}
+
+/*
+ * input.ts advances using its DocumentIndex maximum-onset heuristic. The live
+ * integration corrects the returned caret with OSMD's source-measure duration
+ * when available. This makes short/incomplete voices and empty rendered
+ * measures respect their actual time-signature capacity.
+ */
+function correctAdvanceUsingMeasureCapacity(
+  before: InputState,
+  after: InputState,
+  enteredDuration: number,
+): InputState {
+  const capacity = measureCapacity(
+    before.caret.partId,
+    before.caret.measureNumber,
+  );
+  if (capacity === null) return after;
+
+  const nextOnset = before.caret.onset + enteredDuration;
+  if (nextOnset < capacity) {
+    return {
+      ...after,
+      caretAtEnd: false,
+      caret: {
+        ...after.caret,
+        partId: before.caret.partId,
+        measureNumber: before.caret.measureNumber,
+        staff: before.caret.staff,
+        voice: before.caret.voice,
+        onset: nextOnset,
+      },
+    };
+  }
+
+  const measures = partMeasureNumbers(before.caret.partId);
+  const currentIndex = measures.indexOf(
+    before.caret.measureNumber,
+  );
+  const nextMeasureNumber = measures[currentIndex + 1];
+
+  if (nextMeasureNumber !== undefined) {
+    const laneOnsets = Array.from(
+      session.index.itemsById.values(),
+    )
+      .filter(
+        (location) =>
+          location.idParts.partId === before.caret.partId &&
+          location.idParts.measureNumber === nextMeasureNumber &&
+          location.idParts.staff === before.caret.staff &&
+          location.idParts.voice === before.caret.voice,
+      )
+      .map((location) => location.idParts.onset)
+      .sort((left, right) => left - right);
+
+    return {
+      ...after,
+      caretAtEnd: false,
+      caret: {
+        ...after.caret,
+        partId: before.caret.partId,
+        measureNumber: nextMeasureNumber,
+        staff: before.caret.staff,
+        voice: before.caret.voice,
+        onset: laneOnsets[0] ?? 0,
+      },
+    };
+  }
+
+  return {
+    ...after,
+    caretAtEnd: true,
+    caret: {
+      ...after.caret,
+      partId: before.caret.partId,
+      measureNumber: before.caret.measureNumber,
+      staff: before.caret.staff,
+      voice: before.caret.voice,
+      onset: capacity,
+    },
+  };
+}
+
+function refreshInputClef(state: InputState): InputState {
+  const caret = state.caret;
+  const geometry = geometryProvider(
+    caret.partId,
+    caret.measureNumber,
+    caret.staff,
+  );
+
+  return geometry
+    ? {
+        ...state,
+        clef: geometry.clef,
+      }
+    : state;
+}
+
+function findCaretLocation(caret: InputCaret) {
+  return Array.from(session.index.itemsById.values()).find(
+    (location) =>
+      location.idParts.partId === caret.partId &&
+      location.idParts.measureNumber === caret.measureNumber &&
+      location.idParts.staff === caret.staff &&
+      location.idParts.voice === caret.voice &&
+      location.idParts.onset === caret.onset &&
+      location.item.kind === "note" &&
+      !location.item.grace,
+  );
+}
+
+function caretMeasureExists(caret: InputCaret): boolean {
+  return Boolean(
+    canvasIndex?.measures.some(
+      (measure) =>
+        measure.partId === caret.partId &&
+        measure.measureNumber === caret.measureNumber,
+    ),
+  );
+}
+
+function preserveInputCaretAfterRender(): void {
+  if (!inputState) return;
+
+  if (!caretMeasureExists(inputState.caret)) {
+    clearInputCaret("렌더 후 커서 마디를 찾지 못함");
+    return;
+  }
+
+  const location = findCaretLocation(inputState.caret);
+  if (
+    location?.item.kind === "note" &&
+    typeof location.item.duration === "number"
+  ) {
+    inputState = {
+      ...inputState,
+      currentDots: location.item.dots ?? inputState.currentDots,
+      caret: {
+        ...inputState.caret,
+        duration: location.item.duration,
+        dots: location.item.dots ?? 0,
+      },
+    };
+  }
+
+  inputState = refreshInputClef(inputState);
+}
+
+function caretMeasureRect(caret: InputCaret): CanvasRect | null {
+  const measures = canvasIndex?.measures ?? [];
+  const exact = measures.find(
+    (measure) =>
+      measure.partId === caret.partId &&
+      measure.measureNumber === caret.measureNumber &&
+      measure.staff === caret.staff,
+  );
+  const fallback = measures.find(
+    (measure) =>
+      measure.partId === caret.partId &&
+      measure.measureNumber === caret.measureNumber,
+  );
+
+  return exact?.rect ?? fallback?.rect ?? null;
+}
+
+function caretX(caret: InputCaret, measureRect: CanvasRect): number {
+  const exactItem = canvasIndex?.items.find(
+    (item) =>
+      item.partId === caret.partId &&
+      item.measureNumber === caret.measureNumber &&
+      item.staff === caret.staff &&
+      item.voice === caret.voice &&
+      item.onset === caret.onset,
+  );
+
+  if (exactItem) {
+    return (exactItem.rect.left + exactItem.rect.right) / 2;
+  }
+
+  const measureItems = (canvasIndex?.items ?? []).filter(
+    (item) =>
+      item.partId === caret.partId &&
+      item.measureNumber === caret.measureNumber &&
+      item.staff === caret.staff &&
+      item.voice === caret.voice,
+  );
+  const measureStart = Math.min(
+    0,
+    ...measureItems.map((item) => item.onset),
+  );
+  const indexedTotal = measureItems.reduce(
+    (maximum, item) => Math.max(maximum, item.onset),
+    0,
+  );
+  const total =
+    measureCapacity(caret.partId, caret.measureNumber) ??
+    Math.max(indexedTotal, caret.onset, 1);
+  const ratio = Math.max(
+    0,
+    Math.min(1, (caret.onset - measureStart) / total),
+  );
+
+  return (
+    measureRect.left +
+    ratio * (measureRect.right - measureRect.left)
+  );
+}
+
+function durationLabel(
+  type: NoteType,
+  dots: number,
+  alter: number | null,
+): string {
+  const dotText = dots === 0 ? "" : ".".repeat(dots);
+  const alterText =
+    alter === 1 ? " ♯" : alter === -1 ? " ♭" : alter === 0 ? " ♮" : "";
+
+  return `${type}${dotText}${alterText}`;
+}
+
+function rebuildCaretIndicator(): void {
+  caretElement?.remove();
+  caretElement = null;
+
+  if (!inputState || !canvasIndex) return;
+
+  const svg = renderedSvg();
+  const measureRect = caretMeasureRect(inputState.caret);
+  const geometry = geometryProvider(
+    inputState.caret.partId,
+    inputState.caret.measureNumber,
+    inputState.caret.staff,
+  );
+  if (!svg || !measureRect || !geometry) return;
+
+  const svgBounds = svg.getBoundingClientRect();
+  const hostBounds = osmdHost.getBoundingClientRect();
+  const localX =
+    svgBounds.left -
+    hostBounds.left +
+    caretX(inputState.caret, measureRect);
+  const localY =
+    svgBounds.top - hostBounds.top + geometry.topLineY;
+  const staffHeight = geometry.lineGap * 4;
+
+  if (getComputedStyle(osmdHost).position === "static") {
+    osmdHost.style.position = "relative";
+  }
+
+  const caret = document.createElement("div");
+  caret.dataset.inputCaret = "true";
+  caret.setAttribute("aria-hidden", "true");
+  caret.style.position = "absolute";
+  caret.style.left = `${localX}px`;
+  caret.style.top = `${localY - geometry.lineGap}px`;
+  caret.style.width = "2px";
+  caret.style.height = `${staffHeight + geometry.lineGap * 2}px`;
+  caret.style.background = "#0066ff";
+  caret.style.boxShadow = "0 0 0 1px rgba(255,255,255,0.85)";
+  caret.style.pointerEvents = "none";
+  caret.style.zIndex = "20";
+
+  const label = document.createElement("span");
+  label.textContent = durationLabel(
+    inputState.currentType,
+    inputState.currentDots,
+    inputState.pendingAlter,
+  );
+  label.style.position = "absolute";
+  label.style.left = "5px";
+  label.style.top = "-18px";
+  label.style.padding = "1px 4px";
+  label.style.borderRadius = "3px";
+  label.style.background = "#0066ff";
+  label.style.color = "#fff";
+  label.style.font = "11px sans-serif";
+  label.style.whiteSpace = "nowrap";
+  caret.appendChild(label);
+
+  osmdHost.appendChild(caret);
+  caretElement = caret;
+}
+
+function rebuildCanvasInteraction(xml: string): void {
+  selectionOverlay?.destroy();
+  selectionOverlay = null;
+
+  const svg = renderedSvg();
+  if (!svg) {
+    canvasIndex = null;
+    geometryProvider = () => null;
+    caretElement?.remove();
+    caretElement = null;
+    if (currentSelection) setSelection(null);
+    return;
+  }
+
+  currentDivisions = musicXmlDivisions(xml);
+  const partIds = session.score.parts.map((part) => part.id);
+  const graphicSheet = adaptOSMDGraphicSheet(osmd, {
+    partIds,
+    divisions: currentDivisions,
+  });
+  canvasIndex = buildHitTestIndex(graphicSheet, session.index);
+  geometryProvider = buildGeometryProvider(osmd, partIds);
+
+  if (!selectionStillResolves(canvasIndex, currentSelection)) {
+    currentSelection = null;
+    log("선택: cleared");
+  }
+
+  const overlayIndex = indexForOverlay(
+    canvasIndex,
+    svg.getBoundingClientRect(),
+  );
+  selectionOverlay = createSelectionOverlay(osmdHost, overlayIndex);
+  selectionOverlay.rebuild(currentSelection);
+  preserveInputCaretAfterRender();
+  rebuildCaretIndicator();
+}
+
+async function render(xml: string): Promise<void> {
+  await osmd.load(xml);
+  /* OSMD load() calls reset(), which sets zoom back to 1 — re-apply the
+   * stored zoom after every load so zoom survives re-renders (e4 probe). */
+  osmd.zoom = currentZoom;
+  osmd.render();
+  buildPrintSlices();
+}
+
+function buildPrintSlices(): void {
+  const host = $("osmd");
+  host.querySelector("#osmd-print")?.remove();
+  const src = host.querySelector<SVGSVGElement>(
+    ":scope > div > svg, :scope > svg",
+  );
+  const page = osmd.GraphicSheet?.MusicPages?.[0];
+  if (!src || !page) return;
+
+  const unit = 10 * osmd.zoom;
+  const vb = src.viewBox.baseVal;
+  const sys = page.MusicSystems.map((system) => {
+    const top =
+      (
+        system.PositionAndShape.AbsolutePosition.y +
+        system.PositionAndShape.BorderTop
+      ) * unit;
+    const bottom =
+      (
+        system.PositionAndShape.AbsolutePosition.y +
+        system.PositionAndShape.BorderBottom
+      ) * unit;
+    return { top, bottom };
+  });
+  const wrap = document.createElement("div");
+  wrap.id = "osmd-print";
+
+  sys.forEach((system, index) => {
+    const y0 =
+      index === 0
+        ? 0
+        : (sys[index - 1].bottom + system.top) / 2;
+    const y1 =
+      index === sys.length - 1
+        ? vb.height
+        : (system.bottom + sys[index + 1].top) / 2;
+    const copy = src.cloneNode(true) as SVGSVGElement;
+    copy.setAttribute(
+      "viewBox",
+      `0 ${y0} ${vb.width} ${y1 - y0}`,
+    );
+    copy.setAttribute("width", String(vb.width));
+    copy.setAttribute("height", String(y1 - y0));
+    copy.classList.add("print-system");
+    wrap.appendChild(copy);
+  });
+
+  src.parentElement!.appendChild(wrap);
+}
+
+function summarize(score: Score) {
+  const notes = pitchedNotes(score);
+  return {
+    count: notes.length,
+    pitches: notes.map(pitchName),
+  };
+}
+
+function verify(): void {
+  const current = summarize(session.score);
+  const serialized = session.serialize();
+  const roundTripScore = parseMusicXML(serialized);
+  const roundTrip = summarize(roundTripScore);
+  const ok =
+    current.count === roundTrip.count &&
+    current.pitches.join() === roundTrip.pitches.join();
+  const status = $("rt-status");
+  status.textContent = ok ? "PASS" : "FAIL";
+  status.className = ok ? "pass" : "fail";
+  $("rt-detail").textContent =
+    `현재 모델: ${current.count}개\n${current.pitches.join(" ")}\n` +
+    `왕복 후: ${roundTrip.count}개\n${roundTrip.pitches.join(" ")}\n` +
+    `박자 합계(duration, divisions=2 기준 마디당 8):\n` +
+    voiceTotals(roundTripScore).join("\n");
+}
+
+const EDIT_DEMO_SCORE = "/present-b1-2.musicxml";
+
+async function loadScore(url: string): Promise<void> {
+  const xml = await (await fetch(url)).text();
+  const fileName = url.split("/").pop() ?? null;
+  await loadScoreFromXml(xml, fileName, null);
+}
+
+async function loadScoreFromXml(
+  xml: string,
+  fileName: string | null,
+  handle: FileSystemFileHandle | null,
+): Promise<void> {
+  session = DocumentSession.fromXML(xml);
+  copilot = createCopilotSession(session, { permission: "apply" });
+  agentSession = createAgentSession(session, { permission: "apply" });
+  fileState = initialFileState(fileName, session, xml);
+  fileHandle = handle;
+  roundTripXml = session.serialize();
+  currentSelection = null;
+  inputState = null;
+  currentDivisions = musicXmlDivisions(xml);
+  verify();
+  await render(xml);
+  rebuildCanvasInteraction(xml);
+
+  $<HTMLButtonElement>("btn-edit").disabled =
+    fileName !== "present-b1-2.musicxml";
+
+  try {
+    $<HTMLTextAreaElement>("abc-text").value =
+      modelToABC(session.score);
+  } catch (error) {
+    $<HTMLTextAreaElement>("abc-text").value = "";
+    log(`ABC 변환 한계: ${error}`);
+  }
+
+  const parts = session.score.parts.length;
+  const bars = session.score.parts[0]?.measures.length ?? 0;
+  log(
+    `${fileName ?? "제목 없는 악보"} 렌더 완료 — 음 ${
+      pitchedNotes(session.score).length
+    }개, 마디 ${bars}, 파트 ${parts}`,
+  );
+  syncShell();
+  syncCopilotPanel();
+  syncFileUI();
+}
+
+async function renderSession(message: string): Promise<void> {
+  roundTripXml = session.serialize();
+  await render(roundTripXml);
+  rebuildCanvasInteraction(roundTripXml);
+  verify();
+  log(message);
+  syncShell();
+  syncFileUI();
+  scheduleAutosave();
+}
+
+async function handleAgentRequest(
+  request: AgentRequest,
+): Promise<AgentResponse | null> {
+  if (agentSession === null) {
+    return null;
+  }
+
+  const revisionBefore = session.revision;
+  const response = handleAgent(agentSession, request);
+
+  if (response.ok && session.revision !== revisionBefore) {
+    await renderSession(
+      `Agent 명령 적용 — revision ${session.revision}`,
+    );
+  }
+
+  return response;
+}
+
+(
+  window as unknown as {
+    __orchestrationAgent: {
+      session: () => AgentSession | null;
+      handle: (
+        request: AgentRequest,
+      ) => Promise<AgentResponse | null>;
+    };
+  }
+).__orchestrationAgent = {
+  session: () => agentSession,
+  handle: handleAgentRequest,
+};
+
+async function doUndo(): Promise<void> {
+  const result = session.undo();
+  if (!result.ok) {
+    log(
+      `실행 취소 실패 [${result.error.code}]: ` +
+      result.error.message,
+    );
+    syncShell();
+    return;
+  }
+
+  try {
+    await renderSession(
+      `실행 취소 완료 — revision ${session.revision}`,
+    );
+  } catch (error) {
+    log(`실행 취소 후 렌더 오류: ${error}`);
+  }
+}
+
+async function doRedo(): Promise<void> {
+  const result = session.redo();
+  if (!result.ok) {
+    log(
+      `다시 실행 실패 [${result.error.code}]: ` +
+      result.error.message,
+    );
+    syncShell();
+    return;
+  }
+
+  try {
+    await renderSession(
+      `다시 실행 완료 — revision ${session.revision}`,
+    );
+  } catch (error) {
+    log(`다시 실행 후 렌더 오류: ${error}`);
+  }
+}
+
+/*
+ * Route a shell (ribbon/keypad) input action through the exact keyboard
+ * path (handleInputKey) so ribbon, keypad, and keyboard can never disagree.
+ * The key is the keyboard key the button mirrors (keypadButtons().key).
+ */
+function applyShellInputKey(key: string): void {
+  resultRevisionBeforeRest = session.revision;
+  handleInputKey(new KeyboardEvent("keydown", { key }))
+    .then(() => syncShell())
+    .catch((error) => {
+      log(
+        `입력 처리 오류: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+      syncShell();
+    });
+}
+
+/* D19: event -> its measure; range/measure keep; part/no selection hint. */
+function applySelectMeasure(): void {
+  const selection = currentSelection;
+  if (!selection) {
+    log("마디 선택: 먼저 음표, 쉼표 또는 마디를 선택하세요.");
+    return;
+  }
+
+  if (
+    selection.type === "note" ||
+    selection.type === "chord" ||
+    selection.type === "rest"
+  ) {
+    const location = session.findItem(selection.target);
+    if (!location) {
+      log("마디 선택: 선택된 항목이 현재 문서에 없음");
+      return;
+    }
+    setSelection({
+      type: "measure",
+      partId: location.idParts.partId,
+      measureNumber: location.idParts.measureNumber,
+    });
+    return;
+  }
+
+  if (selection.type === "measure" || selection.type === "range") {
+    log("마디 선택: 이미 마디 또는 범위를 선택 중입니다.");
+    return;
+  }
+
+  log("마디 선택: 파트 선택에서는 마디를 선택할 수 없습니다.");
+}
+
+/* D22: zoom step 0.25, bounds 0.5-2.0; re-render like any other render. */
+async function applyZoom(direction: 1 | -1): Promise<void> {
+  const next = Math.min(
+    ZOOM_MAX,
+    Math.max(ZOOM_MIN, currentZoom + direction * ZOOM_STEP),
+  );
+  if (next === currentZoom) {
+    log(`확대/축소 한계: ${Math.round(currentZoom * 100)}%`);
+    return;
+  }
+
+  currentZoom = next;
+  await renderSession(`확대/축소: ${Math.round(next * 100)}%`);
+}
+
+/* D18: cycle between the two bundled scores. */
+async function switchScore(): Promise<void> {
+  const selector = $<HTMLSelectElement>("score-select");
+  const values = Array.from(selector.options).map(
+    (option) => option.value,
+  );
+  const next = values.find((value) => value !== selector.value);
+  if (!next) {
+    log("전환할 다른 악보가 없습니다.");
+    return;
+  }
+
+  selector.value = next;
+  try {
+    await loadScore(next);
+  } catch (error) {
+    log("오류: " + error);
+  }
+}
+
+async function applyInspectorEnvelope(
+  envelope: EditorCommandEnvelope,
+  label: string,
+): Promise<void> {
+  const result = session.applyCommand(envelope);
+  if (!result.ok) {
+    log(
+      `인스펙터 편집 실패 [${result.error.code}]: ` +
+      result.error.message,
+    );
+    return;
+  }
+
+  try {
+    await renderSession(`인스펙터 편집: ${label}`);
+  } catch (error) {
+    log(`인스펙터 편집 후 렌더 오류: ${error}`);
+    return;
+  }
+
+  /* The edit is done; return keyboard focus to the score so the user can
+   * keep typing notes without clicking back into the score. */
+  osmdHost.focus();
+}
+
+async function handleInspectorEdit(
+  command: "SetPitch" | "SetAccidental",
+  value: InspectorEditValue,
+): Promise<void> {
+  const selection = currentSelection;
+  if (
+    !selection ||
+    (selection.type !== "note" &&
+      selection.type !== "chord" &&
+      selection.type !== "rest")
+  ) {
+    log("인스펙터 편집: 음표·코드·쉼표 선택이 필요합니다.");
+    return;
+  }
+
+  const target = session.findItem(selection.target);
+  if (!target || target.item.kind !== "note" || target.item.rest) {
+    log("인스펙터 편집: 선택된 항목은 음높이를 바꿀 수 없습니다.");
+    return;
+  }
+
+  const preconditions = {
+    eventExists: true,
+    eventKind: target.item.chord ? ("chord" as const) : ("note" as const),
+    expectedPartId: target.idParts.partId,
+    expectedMeasureNumber: target.idParts.measureNumber,
+    expectedStaff: target.idParts.staff,
+    expectedVoice: target.idParts.voice,
+    expectedOnset: target.idParts.onset,
+    expectedPitch: {
+      step: target.item.step!,
+      alter: target.item.alter,
+      octave: target.item.octave!,
+    },
+  };
+  const before = pitchName(target.item);
+
+  if (command === "SetPitch") {
+    if (value.step === undefined || value.octave === undefined) {
+      log("인스펙터 편집: 음높이 형식이 올바르지 않습니다.");
+      return;
+    }
+
+    const envelope: EditorCommandEnvelope<SetPitchCommand> = {
+      id: `inspector-set-pitch:${session.revision}`,
+      baseRevision: session.revision,
+      command: {
+        type: "SetPitch",
+        target: { type: "event", eventId: target.id },
+        parameters: {
+          step: value.step,
+          octave: value.octave,
+          ...(value.alter !== undefined
+            ? { alter: value.alter }
+            : {}),
+        },
+        preconditions,
+        metadata: {
+          source: "user",
+          label: `인스펙터 편집: ${before} → ${value.step}${value.octave}`,
+        },
+      },
+    };
+    await applyInspectorEnvelope(
+      envelope,
+      `${before} → ${value.step}${value.octave}`,
+    );
+    return;
+  }
+
+  const envelope: EditorCommandEnvelope<SetAccidentalCommand> = {
+    id: `inspector-set-accidental:${session.revision}`,
+    baseRevision: session.revision,
+    command: {
+      type: "SetAccidental",
+      target: { type: "event", eventId: target.id },
+      parameters: {
+        ...(value.alter !== undefined ? { alter: value.alter } : {}),
+      },
+      preconditions,
+      metadata: {
+        source: "user",
+        label: `인스펙터 편집: ${before} alter ${value.alter}`,
+      },
+    },
+  };
+  await applyInspectorEnvelope(
+    envelope,
+    `${before} alter ${value.alter}`,
+  );
+}
+
+/*
+ * Shell buttons are <button> elements, so clicking one moves keyboard
+ * focus off the score — and the input keys are handled on osmdHost. Return
+ * focus to the score after every shell action so ribbon/keypad clicks never
+ * break the keyboard input flow (e4 probe finding).
+ */
+function handleShellAction(action: RibbonAction): void {
+  dispatchShellAction(action);
+  osmdHost.focus();
+}
+
+function dispatchShellAction(action: RibbonAction): void {
+  switch (action) {
+    case "undo":
+      void doUndo();
+      return;
+    case "redo":
+      void doRedo();
+      return;
+    case "selectMeasure":
+      applySelectMeasure();
+      return;
+    case "zoomIn":
+      void applyZoom(1);
+      return;
+    case "zoomOut":
+      void applyZoom(-1);
+      return;
+    case "printPdf":
+      window.print();
+      return;
+    case "regenerateAbc":
+      regenerateAbc();
+      return;
+    case "applyAbc":
+      void applyAbc();
+      return;
+    case "switchScore":
+      void switchScore();
+      return;
+    default: {
+      const key = keypadButtons().find(
+        (button) => button.action === action,
+      )?.key;
+      if (!key) {
+        log(`셸 액션 미지원: ${action}`);
+        return;
+      }
+      applyShellInputKey(key);
+    }
+  }
+}
+
+function handleShellKeypad(buttonId: string): void {
+  const button = keypadButtons().find(
+    (candidate) => candidate.id === buttonId,
+  );
+  if (!button) {
+    log(`키패드 버튼을 찾을 수 없습니다: ${buttonId}`);
+    return;
+  }
+
+  shellState = applyKeypadAction(shellState, buttonId);
+  applyShellInputKey(button.key);
+  osmdHost.focus();
+}
+
+function createShellIfReady(): void {
+  const ribbon = document.getElementById("shell-ribbon");
+  const keypad = document.getElementById("shell-keypad");
+  const inspector = document.getElementById("shell-inspector");
+  const statusBar = document.getElementById("shell-status");
+
+  if (!ribbon || !keypad || !inspector || !statusBar) {
+    log("셸 마운트 지점을 찾지 못함 — 셸 없이 계속합니다.");
+    return;
+  }
+
+  shellHandle = createShell(
+    { ribbon, keypad, inspector, statusBar },
+    {
+      onAction: handleShellAction,
+      onKeypad: handleShellKeypad,
+      onInspectorEdit: (command, value) => {
+        void handleInspectorEdit(command, value);
+      },
+      onTabChange: (tabId) => {
+        shellState = { ...shellState, activeTab: tabId };
+        syncShell();
+        osmdHost.focus();
+      },
+      onPanelToggle: (panel, visible) => {
+        shellState = {
+          ...shellState,
+          panels: {
+            ...shellState.panels,
+            keypadVisible:
+              panel === "keypad"
+                ? visible
+                : shellState.panels.keypadVisible,
+            inspectorVisible:
+              panel === "inspector"
+                ? visible
+                : shellState.panels.inspectorVisible,
+          },
+        };
+        syncShell();
+        osmdHost.focus();
+      },
+    },
+  );
+  syncShell();
+  log("셸 마운트 완료: 리본·키패드·인스펙터·상태 표시줄");
+}
+
+/**
+ * e5 Round 2c: the copilot chat panel. main.ts owns the CopilotSession
+ * (created per score load in loadScore); the panel only renders messages
+ * and patch cards and reports user actions through its callbacks.
+ * The panel never applies anything by itself (D30).
+ */
+function nextCopilotMessageId(): string {
+  copilotMessageCounter += 1;
+  return `copilot-msg-${copilotMessageCounter}`;
+}
+
+function syncCopilotPanel(): void {
+  if (!copilotPanel || !copilot) return;
+
+  copilotPanel.setContext(buildCopilotContext(session, currentSelection));
+}
+
+function handleCopilotSend(text: string): void {
+  if (!copilotPanel || !copilot) {
+    log("코파일럿이 준비되지 않았습니다.");
+    return;
+  }
+
+  copilotPanel.addMessage({
+    id: nextCopilotMessageId(),
+    role: "user",
+    text,
+  });
+
+  let toolCall: unknown;
+  try {
+    toolCall = JSON.parse(text) as unknown;
+  } catch {
+    copilotPanel.addMessage({
+      id: nextCopilotMessageId(),
+      role: "system",
+      text: "JSON 형식이 아닙니다.",
+    });
+    return;
+  }
+
+  copilotPanel.setPending(true);
+  const result = proposePatch(copilot, toolCall);
+  copilotPanel.setPending(false);
+
+  if (!result.ok) {
+    copilotPanel.addMessage({
+      id: nextCopilotMessageId(),
+      role: "assistant",
+      text: `제안 실패: ${result.error.message}`,
+    });
+    log(`코파일럿 제안 실패 [${result.error.code}]: ${result.error.message}`);
+    return;
+  }
+
+  copilotPanel.addMessage({
+    id: nextCopilotMessageId(),
+    role: "assistant",
+    text: result.patch.summary,
+    patch: result.patch,
+  });
+  syncCopilotPanel();
+}
+
+async function handleCopilotApprove(patchId: string): Promise<void> {
+  if (!copilotPanel || !copilot) return;
+
+  const result = applyPatch(copilot, patchId, { approved: true });
+  if (!result.ok) {
+    copilotPanel.addMessage({
+      id: nextCopilotMessageId(),
+      role: "assistant",
+      text: `적용 실패: ${result.error.message}`,
+    });
+    log(`코파일럿 적용 실패 [${result.error.code}]: ${result.error.message}`);
+    return;
+  }
+
+  copilotPanel.updatePatchStatus(patchId, "applied");
+  copilotPanel.addMessage({
+    id: nextCopilotMessageId(),
+    role: "system",
+    text: `적용됨 — revision ${result.revision}`,
+  });
+  try {
+    await renderSession(`코파일럿 적용 완료 — revision ${result.revision}`);
+  } catch (error) {
+    log(`코파일럿 적용 후 렌더 오류: ${error}`);
+  }
+  syncCopilotPanel();
+}
+
+function handleCopilotCancel(patchId: string): void {
+  if (!copilotPanel || !copilot) return;
+
+  if (!cancelPatch(copilot, patchId)) {
+    log(`코파일럿 취소 실패: 패치를 찾을 수 없습니다 (${patchId}).`);
+    return;
+  }
+
+  copilotPanel.updatePatchStatus(patchId, "cancelled");
+  copilotPanel.addMessage({
+    id: nextCopilotMessageId(),
+    role: "system",
+    text: "패치를 취소했습니다.",
+  });
+  syncCopilotPanel();
+}
+
+function createCopilotPanelIfReady(): void {
+  const host = document.getElementById("copilot-panel");
+  if (!host) {
+    log("코파일럿 패널 마운트 지점을 찾지 못함 — 코파일럿 없이 계속합니다.");
+    return;
+  }
+
+  copilotPanel = createCopilotPanel(host, osmdHost, {
+    onSend: handleCopilotSend,
+    onApprove: (patchId) => {
+      void handleCopilotApprove(patchId);
+    },
+    onCancel: handleCopilotCancel,
+    onHint: (text) => {
+      log(text);
+    },
+  });
+  syncCopilotPanel();
+  log("코파일럿 패널 마운트 완료: 채팅·패치 미리보기·승인/취소");
+}
+
+function syncFileUI(): void {
+  const nameElement = document.getElementById("file-name");
+  const dirtyElement = document.getElementById("file-dirty");
+  if (!nameElement || !dirtyElement) return;
+
+  if (!fileState) {
+    nameElement.textContent = "";
+    dirtyElement.textContent = "";
+    return;
+  }
+
+  nameElement.textContent = fileState.fileName ?? "제목 없는 악보";
+  dirtyElement.textContent = isDirty(fileState, session)
+    ? "● 저장 안 됨"
+    : "저장됨";
+}
+
+function writeRecoverySnapshot(): void {
+  if (!fileState) return;
+
+  try {
+    localStorage.setItem(
+      RECOVERY_KEY,
+      JSON.stringify(
+        buildRecoverySnapshot(session, fileState.fileName),
+      ),
+    );
+  } catch {
+    // Autosave is best-effort (private mode, quota). The user still has the
+    // explicit Save path, so a failed snapshot write stays silent.
+  }
+}
+
+function scheduleAutosave(): void {
+  if (autosaveTimer !== undefined) {
+    window.clearTimeout(autosaveTimer);
+  }
+
+  autosaveTimer = window.setTimeout(
+    writeRecoverySnapshot,
+    AUTOSAVE_DELAY_MS,
+  );
+}
+
+function loadRecentEntries(): RecentFileEntry[] {
+  try {
+    const raw = localStorage.getItem(RECENT_KEY);
+    if (!raw) return [];
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (entry): entry is RecentFileEntry =>
+        typeof entry === "object" &&
+        entry !== null &&
+        typeof (entry as { fileName?: unknown }).fileName === "string" &&
+        typeof (entry as { openedAt?: unknown }).openedAt === "number",
+    );
+  } catch {
+    return [];
+  }
+}
+
+function persistRecentEntries(): void {
+  try {
+    localStorage.setItem(RECENT_KEY, JSON.stringify(recentEntries));
+  } catch {
+    // Recent list is best-effort; the file itself is unaffected.
+  }
+}
+
+function recordRecentFile(fileName: string): void {
+  recentEntries = pushRecent(recentEntries, fileName);
+  persistRecentEntries();
+  recentFilesList?.setEntries(recentEntries);
+}
+
+function checkRecoveryOnLoad(): void {
+  if (!fileState || !recoveryBanner) return;
+
+  let snapshot: RecoverySnapshot | null = null;
+  try {
+    snapshot = parseRecoverySnapshot(
+      JSON.parse(localStorage.getItem(RECOVERY_KEY) ?? "null"),
+    );
+  } catch {
+    snapshot = null;
+  }
+
+  // The snapshot must be both newer AND different content: after a restore
+  // the snapshot's XML equals the loaded file, so the banner must not show
+  // again on the next load (D39 refinement).
+  if (
+    snapshot !== null &&
+    isRecoveryNewer(snapshot, fileState.savedRevision) &&
+    snapshot.xml !== fileState.savedXml
+  ) {
+    recoveryBanner.show(snapshot);
+  }
+}
+
+function createFilesPanelIfReady(): void {
+  const bannerHost = document.getElementById("file-recovery-banner");
+  const recentHost = document.getElementById("file-recent-list");
+  if (!bannerHost || !recentHost) {
+    log("파일 패널 마운트 지점을 찾지 못함 — 파일 워크플로 없이 계속합니다.");
+    return;
+  }
+
+  recoveryBanner = createRecoveryBanner(bannerHost, {
+    onRestore: (snapshot) => {
+      void restoreRecovery(snapshot);
+    },
+    onDiscard: () => {
+      try {
+        localStorage.removeItem(RECOVERY_KEY);
+      } catch {
+        // Best-effort.
+      }
+      log("자동 저장본을 버렸습니다.");
+    },
+  });
+  recentFilesList = createRecentFilesList(recentHost, {
+    onSelect: (fileName) => {
+      log(
+        `최근 파일 '${fileName}' — 파일 선택 창에서 같은 파일을 다시 고르세요.`,
+      );
+      void openFilePicker();
+    },
+  });
+  recentFilesList.setEntries(recentEntries);
+}
+
+function createYoutubePanelIfReady(): void {
+  const host = document.getElementById("youtube-panel");
+  if (!host) {
+    log("YouTube 패널 마운트 지점을 찾지 못함 — 초안 연결 없이 계속합니다.");
+    return;
+  }
+
+  youtubePanel = createYoutubePanel(host, {
+    onDraftReady: (xml, fileName) => {
+      void openYoutubeDraft(xml, fileName);
+    },
+    onLog: (message) => {
+      log(message);
+    },
+  });
+  void checkSidecarHealth().then((available) => {
+    youtubePanel?.setSidecarAvailable(available);
+  });
+}
+
+async function openYoutubeDraft(xml: string, fileName: string): Promise<void> {
+  if (
+    fileState &&
+    openDecision(fileState, session) === "confirm-discard"
+  ) {
+    if (
+      !window.confirm(
+        "저장하지 않은 변경이 있습니다. 버리고 초안을 여시겠습니까?",
+      )
+    ) {
+      return;
+    }
+  }
+
+  await openFileText(xml, fileName, null);
+}
+
+async function restoreRecovery(snapshot: RecoverySnapshot): Promise<void> {
+  const result = parseOpenedFile(snapshot.xml);
+  if (!result.ok) {
+    log(`복구 실패: ${result.error}`);
+    return;
+  }
+
+  await loadScoreFromXml(snapshot.xml, snapshot.fileName, null);
+  // The live session (same XML, fresh parse) — not the parseOpenedFile
+  // session, which is a separate object.
+  fileState = markSaved(fileState!, session, snapshot.xml);
+  // The snapshot is consumed: the restored content is now the live file
+  // (marked saved), so the banner must not offer it again on the next
+  // load. A later edit writes a fresh snapshot through autosave.
+  try {
+    localStorage.removeItem(RECOVERY_KEY);
+  } catch {
+    // Best-effort.
+  }
+  syncFileUI();
+  log(
+    `복구 완료 — ${snapshot.fileName ?? "제목 없는 악보"} (revision ${snapshot.revision})`,
+  );
+}
+
+function triggerBlobDownload(blob: Blob, fileName: string): void {
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.download = fileName;
+  document.body.append(anchor);
+  anchor.click();
+  anchor.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function triggerDownload(xml: string, fileName: string): void {
+  triggerBlobDownload(new Blob([xml], { type: "application/xml" }), fileName);
+}
+
+function exportBaseName(): string {
+  const name = fileState?.fileName ?? "score";
+  return name.replace(/\.(?:musicxml|xml)$/i, "") || "score";
+}
+
+function handleExportMidi(): void {
+  const bytes = scoreToMidi(session.score, {
+    divisions: currentDivisions,
+    tempoBpm: scoreTempoBpm(session.serialize()),
+  });
+  const fileName = `${exportBaseName()}.mid`;
+  triggerBlobDownload(
+    new Blob([new Uint8Array(bytes)], { type: "audio/midi" }),
+    fileName,
+  );
+  log(`MIDI 내보내기 완료 — ${fileName} (${bytes.length} bytes)`);
+}
+
+async function handleExportPng(): Promise<void> {
+  const svg = renderedSvg();
+  if (!svg) {
+    log("PNG 내보내기 실패 — 렌더된 악보가 없습니다.");
+    return;
+  }
+  const width = Number(svg.getAttribute("width")) || svg.getBoundingClientRect().width;
+  const height = Number(svg.getAttribute("height")) || svg.getBoundingClientRect().height;
+  if (!width || !height) {
+    log("PNG 내보내기 실패 — 악보 크기를 알 수 없습니다.");
+    return;
+  }
+  const scale = 2;
+  const svgText = new XMLSerializer().serializeToString(svg);
+  const svgUrl = URL.createObjectURL(
+    new Blob([svgText], { type: "image/svg+xml;charset=utf-8" }),
+  );
+  try {
+    const image = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const img = new Image();
+      img.onload = () => resolve(img);
+      img.onerror = () => reject(new Error("SVG 이미지를 불러오지 못했습니다."));
+      img.src = svgUrl;
+    });
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.round(width * scale);
+    canvas.height = Math.round(height * scale);
+    const ctx = canvas.getContext("2d");
+    if (!ctx) {
+      log("PNG 내보내기 실패 — 캔버스를 만들 수 없습니다.");
+      return;
+    }
+    ctx.fillStyle = "#ffffff";
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.drawImage(image, 0, 0, canvas.width, canvas.height);
+    const blob = await new Promise<Blob | null>((resolve) =>
+      canvas.toBlob(resolve, "image/png"),
+    );
+    if (!blob) {
+      log("PNG 내보내기 실패 — PNG로 변환하지 못했습니다.");
+      return;
+    }
+    const fileName = `${exportBaseName()}.png`;
+    triggerBlobDownload(blob, fileName);
+    log(`PNG 내보내기 완료 — ${fileName} (${blob.size} bytes)`);
+  } catch (error) {
+    log(`PNG 내보내기 실패 — ${error instanceof Error ? error.message : error}`);
+  } finally {
+    URL.revokeObjectURL(svgUrl);
+  }
+}
+
+async function writeViaHandle(
+  handle: FileSystemFileHandle,
+  xml: string,
+): Promise<boolean> {
+  try {
+    const writable = await handle.createWritable();
+    await writable.write(xml);
+    await writable.close();
+    return true;
+  } catch (error) {
+    log(`파일 쓰기 실패 — 다운로드로 대신 저장합니다: ${error}`);
+    fileHandle = null;
+    return false;
+  }
+}
+
+async function openFileText(
+  text: string,
+  name: string,
+  handle: FileSystemFileHandle | null,
+): Promise<void> {
+  const result = parseOpenedFile(text);
+  if (!result.ok) {
+    log(`열기 실패: ${result.error}`);
+    return;
+  }
+
+  await loadScoreFromXml(text, name, handle);
+  recordRecentFile(name);
+  log(`열기 완료 — ${name}`);
+}
+
+async function openFilePicker(): Promise<void> {
+  if (window.showOpenFilePicker) {
+    try {
+      const handles = await window.showOpenFilePicker({
+        types: MUSICXML_PICKER_TYPES,
+        multiple: false,
+      });
+      const handle = handles[0];
+      if (!handle) return;
+      const file = await handle.getFile();
+      await openFileText(await file.text(), file.name, handle);
+    } catch (error) {
+      if ((error as { name?: string }).name !== "AbortError") {
+        log(`열기 실패: ${error}`);
+      }
+    }
+    return;
+  }
+
+  // Fallback: the hidden file input.
+  $<HTMLInputElement>("file-open-input").click();
+}
+
+async function handleFileOpen(): Promise<void> {
+  if (
+    fileState &&
+    openDecision(fileState, session) === "confirm-discard"
+  ) {
+    if (
+      !window.confirm(
+        "저장하지 않은 변경이 있습니다. 버리고 여시겠습니까?",
+      )
+    ) {
+      return;
+    }
+  }
+
+  await openFilePicker();
+}
+
+async function handleFileSave(): Promise<void> {
+  const xml = session.serialize();
+
+  if (fileHandle) {
+    if (await writeViaHandle(fileHandle, xml)) {
+      fileState = markSaved(fileState!, session, xml);
+      afterSave(fileState.fileName ?? "제목 없는 악보");
+      return;
+    }
+    // The handle write failed: fall through to the download fallback.
+  }
+
+  if (window.showSaveFilePicker) {
+    try {
+      const handle = await window.showSaveFilePicker({
+        types: MUSICXML_PICKER_TYPES,
+        suggestedName: suggestFileName(fileState?.fileName ?? null),
+      });
+      if (await writeViaHandle(handle, xml)) {
+        fileHandle = handle;
+        fileState = markSavedAs(fileState!, session, xml, handle.name);
+        afterSave(handle.name);
+        return;
+      }
+    } catch (error) {
+      if ((error as { name?: string }).name === "AbortError") return;
+      log(`저장 대화상자 실패 — 다운로드로 대신 저장합니다: ${error}`);
+    }
+  }
+
+  const name = suggestFileName(fileState?.fileName ?? null);
+  triggerDownload(xml, name);
+  fileState = markSavedAs(fileState!, session, xml, name);
+  afterSave(name);
+}
+
+async function handleFileSaveAs(): Promise<void> {
+  const xml = session.serialize();
+  const suggested = suggestFileName(fileState?.fileName ?? null);
+
+  if (window.showSaveFilePicker) {
+    try {
+      const handle = await window.showSaveFilePicker({
+        types: MUSICXML_PICKER_TYPES,
+        suggestedName: suggested,
+      });
+      if (await writeViaHandle(handle, xml)) {
+        fileHandle = handle;
+        fileState = markSavedAs(fileState!, session, xml, handle.name);
+        afterSave(handle.name);
+        return;
+      }
+    } catch (error) {
+      if ((error as { name?: string }).name === "AbortError") return;
+      log(`저장 대화상자 실패 — 다운로드로 대신 저장합니다: ${error}`);
+    }
+  }
+
+  const input = window.prompt("다른 이름으로 저장", suggested);
+  if (input === null) return;
+  const name = sanitizeFileName(input);
+  if (name === "untitled" && input.trim() === "") return;
+  const finalName = name.endsWith(".musicxml")
+    ? name
+    : `${name}.musicxml`;
+  triggerDownload(xml, finalName);
+  fileState = markSavedAs(fileState!, session, xml, finalName);
+  afterSave(finalName);
+}
+
+function afterSave(fileName: string): void {
+  try {
+    localStorage.removeItem(RECOVERY_KEY);
+  } catch {
+    // Best-effort.
+  }
+  recordRecentFile(fileName);
+  syncFileUI();
+  log(`저장 완료 — ${fileName} (revision ${session.revision})`);
+}
+
+async function handleFileNew(): Promise<void> {
+  if (
+    fileState &&
+    openDecision(fileState, session) === "confirm-discard"
+  ) {
+    if (
+      !window.confirm(
+        "저장하지 않은 변경이 있습니다. 버리고 새로 만드시겠습니까?",
+      )
+    ) {
+      return;
+    }
+  }
+
+  await loadScoreFromXml(newScoreXml(), null, null);
+  log("새 악보를 만들었습니다.");
+}
+
+function createInputStateFromSelection(): InputState | null {
+  if (!currentSelection) return null;
+
+  const caret = caretFromSelection(
+    currentSelection,
+    session.index,
+    currentDivisions,
+  );
+  if (!caret) return null;
+
+  const state = refreshInputClef({
+    caret,
+    currentType: noteTypeForDuration(
+      caret.duration,
+      currentDivisions,
+    ),
+    currentDots: caret.dots,
+    pendingAlter: null,
+    lastPitch: null,
+    caretAtEnd: false,
+  });
+
+  inputState = state;
+  rebuildCaretIndicator();
+  log(`입력 커서 생성: ${caretDescription(state)}`);
+  return state;
+}
+
+function noteTypeForDuration(
+  duration: number,
+  divisions: number,
+): NoteType {
+  const types: NoteType[] = [
+    "whole",
+    "half",
+    "quarter",
+    "eighth",
+    "16th",
+    "32nd",
+  ];
+
+  for (const type of types) {
+    try {
+      if (durationDivisions(type, 0, divisions) === duration) {
+        return type;
+      }
+    } catch {
+      continue;
+    }
+  }
+
+  return "quarter";
+}
+
+async function handleInputKey(
+  event: KeyboardEvent,
+): Promise<boolean> {
+  if (!isInputKey(event.key)) return false;
+
+  event.preventDefault();
+
+  let state = inputState;
+  if (!state) {
+    if (!currentSelection) {
+      log("입력하려면 먼저 음표, 쉼표 또는 마디를 선택하세요.");
+      return true;
+    }
+
+    state = createInputStateFromSelection();
+    if (!state) {
+      log("선택에서 입력 커서를 만들 수 없습니다.");
+      return true;
+    }
+  }
+
+  const action = actionForKey(event.key, state);
+
+  switch (action.kind) {
+    case "duration":
+      try {
+        inputState = setDuration(
+          state,
+          action.type,
+          action.dots,
+          currentDivisions,
+        );
+        rebuildCaretIndicator();
+        log(
+          `입력 길이: ${durationLabel(
+            action.type,
+            action.dots,
+            inputState.pendingAlter,
+          )}`,
+        );
+      } catch (error) {
+        log(
+          `입력 길이 거부: ${
+            error instanceof Error ? error.message : String(error)
+          }`,
+        );
+      }
+      return true;
+
+    case "alter":
+      inputState = {
+        ...state,
+        pendingAlter: action.alter,
+      };
+      rebuildCaretIndicator();
+      log(`입력 임시표: ${action.alter}`);
+      return true;
+
+    case "pitch": {
+      const enteredDuration = durationDivisions(
+        state.currentType,
+        state.currentDots,
+        currentDivisions,
+      );
+      const result = enterPitch(
+        session,
+        state,
+        action.step,
+        currentDivisions,
+      );
+
+      if (!result.ok) {
+        log(
+          `음표 입력 거부 [${result.error.code}]: ` +
+          result.error.message,
+        );
+        return true;
+      }
+
+      inputState = refreshInputClef(
+        correctAdvanceUsingMeasureCapacity(
+          state,
+          result.state,
+          enteredDuration,
+        ),
+      );
+      await renderSession(
+        `음표 입력: ${action.step}, ${caretDescription(inputState)}`,
+      );
+      return true;
+    }
+
+    case "rest": {
+      const enteredDuration = durationDivisions(
+        state.currentType,
+        state.currentDots,
+        currentDivisions,
+      );
+      const result = enterRest(
+        session,
+        state,
+        currentDivisions,
+      );
+
+      if (!result.ok) {
+        log(
+          `쉼표 입력 거부 [${result.error.code}]: ` +
+          result.error.message,
+        );
+        return true;
+      }
+
+      inputState = refreshInputClef(
+        correctAdvanceUsingMeasureCapacity(
+          state,
+          result.state,
+          enteredDuration,
+        ),
+      );
+
+      if (session.revision === resultRevisionBeforeRest) {
+        rebuildCaretIndicator();
+        log(`쉼표 통과: ${caretDescription(inputState)}`);
+      } else {
+        await renderSession(
+          `쉼표 입력: ${caretDescription(inputState)}`,
+        );
+      }
+      return true;
+    }
+
+    case "move":
+    case "none":
+      return true;
+  }
+}
+
+let resultRevisionBeforeRest = -1;
+
+async function init(): Promise<void> {
+  osmdHost.tabIndex = 0;
+  osmdHost.setAttribute("role", "application");
+  osmdHost.setAttribute(
+    "aria-label",
+    "악보. 입력 키로 음표를 입력하고 Alt+클릭으로 입력 커서를 놓습니다.",
+  );
+
+  const queryScore = new URLSearchParams(location.search).get(
+    "score",
+  );
+  const selector = $<HTMLSelectElement>("score-select");
+
+  if (
+    queryScore &&
+    Array.from(selector.options).some(
+      (option) => option.value === queryScore,
+    )
+  ) {
+    selector.value = queryScore;
+  }
+
+  await loadScore(selector.value);
+  createShellIfReady();
+  createCopilotPanelIfReady();
+  recentEntries = loadRecentEntries();
+  createFilesPanelIfReady();
+  createYoutubePanelIfReady();
+  pwaWiring = createPwaWiring({
+    onStateChange: () => {
+      syncShell();
+    },
+  });
+  await pwaWiring.start();
+  checkRecoveryOnLoad();
+}
+
+$<HTMLSelectElement>("score-select").addEventListener(
+  "change",
+  (event) => {
+    loadScore((event.target as HTMLSelectElement).value).catch(
+      (error) => log("오류: " + error),
+    );
+  },
+);
+
+$("btn-pdf").addEventListener("click", () => window.print());
+
+$("btn-export-midi").addEventListener("click", () => {
+  handleExportMidi();
+});
+$("btn-export-png").addEventListener("click", () => {
+  void handleExportPng();
+});
+
+$("btn-file-open").addEventListener("click", () => {
+  void handleFileOpen();
+});
+$("btn-file-save").addEventListener("click", () => {
+  void handleFileSave();
+});
+$("btn-file-save-as").addEventListener("click", () => {
+  void handleFileSaveAs();
+});
+$("btn-file-new").addEventListener("click", () => {
+  void handleFileNew();
+});
+$("file-open-input").addEventListener("change", (event) => {
+  const input = event.target as HTMLInputElement;
+  const file = input.files?.[0];
+  input.value = "";
+  if (!file) return;
+  void file
+    .text()
+    .then((text) => openFileText(text, file.name, null))
+    .catch((error) => log(`열기 실패: ${error}`));
+});
+
+window.addEventListener("beforeunload", (event) => {
+  if (fileState && isDirty(fileState, session)) {
+    event.preventDefault();
+  }
+});
+
+$("btn-rerender").addEventListener("click", async () => {
+  await renderSession("왕복(직렬화) MusicXML 재렌더 완료");
+});
+
+$("btn-edit").addEventListener("click", async () => {
+  let target =
+    currentSelection &&
+    (
+      currentSelection.type === "note" ||
+      currentSelection.type === "chord" ||
+      currentSelection.type === "rest"
+    )
+      ? session.index.itemsById.get(currentSelection.target)
+      : undefined;
+
+  if (
+    currentSelection &&
+    currentSelection.type !== "note" &&
+    currentSelection.type !== "chord" &&
+    currentSelection.type !== "rest"
+  ) {
+    log(
+      `편집하지 않음: ${currentSelection.type} 선택은 ` +
+      "SetPitch 대상이 아님",
+    );
+    return;
+  }
+
+  if (!target && currentSelection) {
+    log("편집하지 않음: 선택된 항목이 현재 문서에 없음");
+    return;
+  }
+
+  if (!target) {
+    target = Array.from(session.index.itemsById.values()).find(
+      (location) =>
+        location.idParts.measureNumber === "2" &&
+        !location.item.rest &&
+        location.item.step === "B" &&
+        location.item.alter === -1 &&
+        location.item.octave === 4,
+    );
+  }
+
+  if (!target) {
+    log(
+      "편집 대상(선택 또는 2마디 Bb4)을 찾지 못함 — " +
+      "이미 편집되었을 수 있음",
+    );
+    return;
+  }
+
+  const before = target.item.rest
+    ? "쉼표"
+    : pitchName(target.item);
+  const expectedPitch = target.item.rest
+    ? {}
+    : {
+        expectedPitch: {
+          step: target.item.step!,
+          alter: target.item.alter,
+          octave: target.item.octave!,
+        },
+      };
+
+  const command: SetPitchCommand = {
+    type: "SetPitch",
+    target: {
+      type: "event",
+      eventId: target.id,
+    },
+    parameters: {
+      step: "A",
+      octave: 4,
+    },
+    preconditions: {
+      eventExists: true,
+      eventKind: target.item.chord ? "chord" : "note",
+      expectedPartId: target.idParts.partId,
+      expectedMeasureNumber: target.idParts.measureNumber,
+      expectedStaff: target.idParts.staff,
+      expectedVoice: target.idParts.voice,
+      expectedOnset: target.idParts.onset,
+      ...expectedPitch,
+    },
+    metadata: {
+      source: "user",
+      label: `편집 데모: ${before}를 A4로 변경`,
+    },
+  };
+  const envelope: EditorCommandEnvelope<SetPitchCommand> = {
+    id: `demo-set-pitch:${session.revision}`,
+    baseRevision: session.revision,
+    command,
+  };
+  const result = session.applyCommand(envelope);
+
+  if (!result.ok) {
+    log(
+      `편집 명령 실패 [${result.error.code}]: ` +
+      result.error.message,
+    );
+    return;
+  }
+
+  try {
+    await renderSession(`편집: ${before} → A4`);
+  } catch (error) {
+    log(`편집 후 렌더 오류: ${error}`);
+    return;
+  }
+
+  const after = summarize(session.score);
+  log(`편집 후 음높이: ${after.pitches.join(" ")}`);
+  $("rt-detail").textContent +=
+    `\n[편집 후] ${after.pitches.join(" ")}`;
+});
+
+$("btn-abc-regen").addEventListener("click", regenerateAbc);
+
+function regenerateAbc(): void {
+  try {
+    $<HTMLTextAreaElement>("abc-text").value =
+      modelToABC(session.score);
+  } catch (error) {
+    log(`ABC 변환 한계: ${error}`);
+    return;
+  }
+  log("모델에서 ABC 다시 생성 완료");
+}
+
+$("btn-abc-apply").addEventListener("click", () => {
+  void applyAbc();
+});
+
+async function applyAbc(): Promise<void> {
+  let next: Score;
+  let nextSession: DocumentSession;
+  let xml: string;
+
+  try {
+    const result = abcToModel(
+      $<HTMLTextAreaElement>("abc-text").value,
+      session.score,
+    );
+    next = result.score;
+    nextSession = new DocumentSession(next);
+    xml = nextSession.serialize();
+
+    if (result.warnings.length) {
+      log("ABC 경고:\n" + result.warnings.join("\n"));
+    }
+  } catch (error) {
+    log(
+      `ABC 오류 (이전 렌더 유지): ${
+        error instanceof ABCError ? error.message : error
+      }`,
+    );
+    return;
+  }
+
+  try {
+    await render(xml);
+  } catch (error) {
+    log(`렌더 오류 (이전 렌더 유지): ${error}`);
+    await render(session.serialize()).catch(() => {});
+    rebuildCanvasInteraction(session.serialize());
+    return;
+  }
+
+  session = nextSession;
+  roundTripXml = xml;
+  inputState = null;
+  rebuildCanvasInteraction(xml);
+  verify();
+  log(
+    `ABC 적용 완료: ${
+      pitchedNotes(session.score).length
+    }개 음, 마디 ${session.score.parts
+      .map((part) => part.measures.length)
+      .join("/")} — undo/redo 이력 초기화`,
+  );
+  syncShell();
+}
+
+osmdHost.addEventListener("pointerdown", (event) => {
+  if (event.button !== 0 || !canvasIndex) return;
+
+  const point = pointerToSvgPoint(event.clientX, event.clientY);
+  if (!point || !hitTest(canvasIndex, point)) return;
+
+  if (event.altKey) {
+    osmdHost.focus();
+    return;
+  }
+
+  pointerDrag = {
+    pointerId: event.pointerId,
+    start: point,
+    clientX: event.clientX,
+    clientY: event.clientY,
+  };
+  osmdHost.setPointerCapture(event.pointerId);
+  osmdHost.focus();
+});
+
+osmdHost.addEventListener("pointerup", (event) => {
+  const drag = pointerDrag;
+  pointerDrag = null;
+
+  if (!drag || drag.pointerId !== event.pointerId) return;
+
+  if (osmdHost.hasPointerCapture(event.pointerId)) {
+    osmdHost.releasePointerCapture(event.pointerId);
+  }
+
+  const distance = Math.hypot(
+    event.clientX - drag.clientX,
+    event.clientY - drag.clientY,
+  );
+  if (distance <= DRAG_THRESHOLD_PX || !canvasIndex) return;
+
+  const end = pointerToSvgPoint(event.clientX, event.clientY);
+  if (!end) return;
+
+  let selection = selectionForMeasureDrag(
+    canvasIndex,
+    drag.start,
+    end,
+  );
+
+  if (
+    selection?.type === "range" &&
+    selection.startMeasureNumber === selection.endMeasureNumber
+  ) {
+    selection = {
+      type: "measure",
+      partId: selection.partId,
+      measureNumber: selection.startMeasureNumber,
+    };
+  }
+
+  clearInputCaret("드래그 선택");
+  suppressNextClick = true;
+  setSelection(selection);
+});
+
+osmdHost.addEventListener("pointercancel", (event) => {
+  if (pointerDrag?.pointerId === event.pointerId) {
+    pointerDrag = null;
+  }
+});
+
+osmdHost.addEventListener("click", (event) => {
+  if (suppressNextClick) {
+    suppressNextClick = false;
+    return;
+  }
+  if (!canvasIndex || event.detail > 1) return;
+
+  const point = pointerToSvgPoint(event.clientX, event.clientY);
+  if (!point) return;
+
+  if (event.altKey) {
+    const currentDuration =
+      inputState?.caret.duration ?? currentDivisions;
+    const currentDots = inputState?.currentDots ?? 0;
+    const caret = caretFromPoint(
+      canvasIndex,
+      point,
+      geometryProvider,
+      currentDuration,
+      currentDots,
+    );
+
+    if (!caret) {
+      log("Alt+클릭 위치에 입력 커서를 놓을 수 없습니다.");
+      return;
+    }
+
+    inputState = refreshInputClef({
+      caret,
+      currentType:
+        inputState?.currentType ??
+        noteTypeForDuration(currentDuration, currentDivisions),
+      currentDots,
+      pendingAlter: inputState?.pendingAlter ?? null,
+      lastPitch: inputState?.lastPitch ?? null,
+      caretAtEnd: false,
+    });
+    rebuildCaretIndicator();
+    log(`입력 커서 배치: ${caretDescription(inputState)}`);
+    syncShell();
+    osmdHost.focus();
+    return;
+  }
+
+  clearInputCaret("마우스 선택");
+  setSelection(
+    selectionForClick(
+      canvasIndex,
+      point,
+      currentSelection,
+      event.shiftKey,
+      1,
+    ),
+  );
+  osmdHost.focus();
+});
+
+osmdHost.addEventListener("dblclick", (event) => {
+  if (!canvasIndex || event.altKey) return;
+
+  const point = pointerToSvgPoint(event.clientX, event.clientY);
+  if (!point) return;
+
+  clearInputCaret("마디 선택");
+  setSelection(
+    selectionForClick(
+      canvasIndex,
+      point,
+      currentSelection,
+      event.shiftKey,
+      2,
+    ),
+  );
+  osmdHost.focus();
+});
+
+osmdHost.addEventListener("keydown", async (event) => {
+  if (event.ctrlKey || event.metaKey || event.altKey) return;
+
+  if (isInputKey(event.key)) {
+    if (event.key === " ") event.preventDefault();
+    resultRevisionBeforeRest = session.revision;
+
+    try {
+      await handleInputKey(event);
+    } catch (error) {
+      log(
+        `입력 처리 오류: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+    }
+    syncShell();
+    return;
+  }
+
+  const keys = [
+    "ArrowLeft",
+    "ArrowRight",
+    "ArrowUp",
+    "ArrowDown",
+    "Home",
+    "End",
+    "Escape",
+  ] as const;
+  const key = keys.find((candidate) => candidate === event.key);
+
+  if (!key || !canvasIndex) return;
+
+  event.preventDefault();
+
+  if (inputState) {
+    if (key === "Escape") {
+      clearInputCaret("Escape");
+      return;
+    }
+
+    inputState = refreshInputClef(
+      moveCaret(inputState, session.index, key),
+    );
+    rebuildCaretIndicator();
+    log(`입력 커서 이동: ${caretDescription(inputState)}`);
+    syncShell();
+    return;
+  }
+
+  setSelection(
+    navigateSelection(canvasIndex, currentSelection, key),
+  );
+});
+
+document.addEventListener("keydown", async (event) => {
+  const target = event.target;
+  if (
+    target instanceof HTMLInputElement ||
+    target instanceof HTMLTextAreaElement ||
+    target instanceof HTMLSelectElement ||
+    (target instanceof HTMLElement && target.isContentEditable)
+  ) {
+    return;
+  }
+
+  if (!(event.ctrlKey || event.metaKey) || event.altKey) return;
+
+  const key = event.key.toLowerCase();
+  const undoRequested = key === "z" && !event.shiftKey;
+  const redoRequested =
+    key === "y" || (key === "z" && event.shiftKey);
+
+  if (!undoRequested && !redoRequested) return;
+
+  event.preventDefault();
+
+  if (undoRequested) {
+    await doUndo();
+  } else {
+    await doRedo();
+  }
+});
+
+init().catch((error) => log("오류: " + error));

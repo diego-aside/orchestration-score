@@ -1,0 +1,22 @@
+{
+  "background_color": "#ffffff",
+  "description": "시벨리우스형 웹 악보 편집기 — 직접 입력과 AI 코파일럿으로 MusicXML 악보를 편집합니다.",
+  "display": "standalone",
+  "icons": [
+    {
+      "sizes": "192x192",
+      "src": "/icon.svg",
+      "type": "image/svg+xml"
+    },
+    {
+      "sizes": "512x512",
+      "src": "/icon.svg",
+      "type": "image/svg+xml"
+    }
+  ],
+  "name": "AI 오케스트레이션 악보 편집기",
+  "scope": "/",
+  "short_name": "악보 편집기",
+  "start_url": "/",
+  "theme_color": "#111111"
+}
