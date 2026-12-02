@@ -1,7 +1,42 @@
-export const SIDECAR_BASE_URL = 'http://127.0.0.1:8787';
+const DEFAULT_SIDECAR_BASE_URL = 'http://127.0.0.1:8787';
 
-const SIDECAR_START_MESSAGE =
-  'YouTube 초안 사이드카를 시작하세요: venv/bin/python -m youtube_draft.server';
+export function resolveSidecarBaseUrl(
+  env?: Record<string, string | undefined>,
+): string {
+  const configuredUrl = env?.VITE_SIDECAR_URL?.trim();
+
+  if (!configuredUrl) {
+    return DEFAULT_SIDECAR_BASE_URL;
+  }
+
+  return configuredUrl.replace(/\/+$/, '');
+}
+
+const viteEnv = (
+  import.meta as ImportMeta & {
+    env?: Record<string, string | undefined>;
+  }
+)?.env;
+
+export const SIDECAR_BASE_URL = resolveSidecarBaseUrl(viteEnv);
+
+export function sidecarUnreachableMessage(): string {
+  if (SIDECAR_BASE_URL === DEFAULT_SIDECAR_BASE_URL) {
+    return (
+      `YouTube 초안 사이드카에 연결할 수 없습니다. ` +
+      `시도한 주소: ${SIDECAR_BASE_URL}. ` +
+      '사이드카를 시작하세요: ' +
+      'venv/bin/python -m youtube_draft.server'
+    );
+  }
+
+  return (
+    `YouTube 초안 사이드카에 연결할 수 없습니다. ` +
+    `시도한 주소: ${SIDECAR_BASE_URL}. ` +
+    '사이드카가 실행 중인지 확인하고 ' +
+    'VITE_SIDECAR_URL이 해당 주소를 가리키는지 확인하세요.'
+  );
+}
 
 const ALLOWED_YOUTUBE_HOSTS = new Set([
   'youtube.com',
@@ -73,7 +108,7 @@ export function isSupportedYoutubeUrl(sourceUrl: string): boolean {
 function unreachableError(): YoutubeClientError {
   return new YoutubeClientError(
     'sidecar_unreachable',
-    SIDECAR_START_MESSAGE,
+    sidecarUnreachableMessage(),
   );
 }
 

@@ -1,2 +1,7 @@
 node_modules/
 dist/
+youtube-draft/venv/
+youtube-draft/jobs/
+youtube-draft/transcriptions/
+youtube-draft/__pycache__/
+*.pyc

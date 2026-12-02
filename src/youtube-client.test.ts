@@ -8,6 +8,7 @@ import {
   createDraftJob,
   fetchDraftMusicXml,
   getDraftJob,
+  resolveSidecarBaseUrl,
 } from './youtube-client.ts';
 
 function jsonResponse(
@@ -47,6 +48,38 @@ const completeStatus = {
   created_at: '2026-11-30T00:00:00Z',
   updated_at: '2026-11-30T00:01:00Z',
 };
+
+test('resolveSidecarBaseUrl uses the configured URL as-is', () => {
+  assert.equal(
+    resolveSidecarBaseUrl({
+      VITE_SIDECAR_URL: 'https://sidecar.example.com',
+    }),
+    'https://sidecar.example.com',
+  );
+});
+
+test('resolveSidecarBaseUrl trims whitespace and trailing slashes', () => {
+  assert.equal(
+    resolveSidecarBaseUrl({
+      VITE_SIDECAR_URL: '  https://sidecar.example.com///  ',
+    }),
+    'https://sidecar.example.com',
+  );
+});
+
+test('resolveSidecarBaseUrl falls back for an empty URL', () => {
+  assert.equal(
+    resolveSidecarBaseUrl({ VITE_SIDECAR_URL: '   ' }),
+    'http://127.0.0.1:8787',
+  );
+});
+
+test('resolveSidecarBaseUrl falls back for undefined env', () => {
+  assert.equal(
+    resolveSidecarBaseUrl(undefined),
+    'http://127.0.0.1:8787',
+  );
+});
 
 test('createDraftJob posts the expected URL and body', async () => {
   let receivedUrl = '';
@@ -264,6 +297,20 @@ test('fetch throwing maps to sidecar_unreachable', async () => {
       error.message.includes(
         'venv/bin/python -m youtube_draft.server',
       ),
+  );
+});
+
+test('sidecar_unreachable message contains the attempted base URL', async () => {
+  const fakeFetch: typeof fetch = async () => {
+    throw new TypeError('connection refused');
+  };
+
+  await assert.rejects(
+    getDraftJob('abc123', fakeFetch),
+    (error) =>
+      error instanceof YoutubeClientError &&
+      error.reason === 'sidecar_unreachable' &&
+      error.message.includes(SIDECAR_BASE_URL),
   );
 });
 

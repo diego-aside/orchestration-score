@@ -2,6 +2,7 @@ import {
   createDraftJob,
   fetchDraftMusicXml,
   getDraftJob,
+  sidecarUnreachableMessage,
   YoutubeClientError,
   type YoutubeJobStatus,
 } from './youtube-client.ts';
@@ -257,15 +258,11 @@ export function createYoutubePanel(
       syncButton();
 
       if (!available && !running) {
-        status.textContent =
-          'YouTube 초안 사이드카를 시작하세요: ' +
-          'venv/bin/python -m youtube_draft.server';
+        status.textContent = sidecarUnreachableMessage();
       } else if (
         available &&
         !running &&
-        status.textContent?.includes(
-          'venv/bin/python -m youtube_draft.server',
-        )
+        status.textContent?.includes('시도한 주소:')
       ) {
         status.textContent = '';
       }
