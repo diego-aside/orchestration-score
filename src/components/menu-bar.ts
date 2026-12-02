@@ -115,6 +115,12 @@ export function createMenuBar(
   };
 
   const enabled = (item: MenuItem): boolean => {
+    // A parent with children is actionable: clicking it opens the submenu,
+    // even when it has no direct action of its own.
+    if (childItems(item).length > 0) {
+      return true;
+    }
+
     if (itemAction(item) === 'noop') {
       return false;
     }

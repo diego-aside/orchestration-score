@@ -18,6 +18,84 @@ import {
   type CommandEnvelope as ValidationCommandEnvelope,
   type Violation,
 } from "./validate.ts";
+import {
+  applyStructureCommand,
+  type AddPartParameters,
+  type ChangeInstrumentParameters,
+  type RemovePartParameters,
+  type ReorderPartParameters,
+  type StructureCommand,
+} from "./structure-commands.ts";
+import {
+  applyMeasureCommand,
+  type MeasureCommand,
+  type MergeMeasuresParameters,
+  type SetPickupParameters,
+  type SplitMeasureParameters,
+} from "./measure-commands.ts";
+import {
+  applyNotationCommand,
+  type BarStyle,
+  type NotationCommand,
+  type RemoveBarlineParameters,
+  type SetBarlineParameters,
+  type SetClefParameters,
+  type SetKeySignatureParameters,
+  type SetTimeSignatureParameters,
+} from "./notation-commands.ts";
+import {
+  applyNoteCommand,
+  type AddGraceNoteParameters,
+  type AddTieParameters,
+  type NoteCommand,
+  type RemoveGraceNoteParameters,
+  type RemoveTieParameters,
+  type SwapVoicesParameters,
+  type TransposePartParameters,
+} from "./note-commands.ts";
+import {
+  applyLineCommand,
+  type AddEndingParameters,
+  type AddHairpinParameters,
+  type AddRepeatParameters,
+  type AddSlurParameters,
+  type LineCommand,
+  type RemoveEndingParameters,
+  type RemoveHairpinParameters,
+  type RemoveRepeatParameters,
+  type RemoveSlurParameters,
+} from "./line-commands.ts";
+import {
+  applyArticulationCommand,
+  type AddArticulationParameters,
+  type ArticulationCommand,
+  type RemoveArticulationParameters,
+  type RemoveNoteheadParameters,
+  type RemoveTremoloParameters,
+  type SetNoteheadParameters,
+  type SetTremoloParameters,
+} from "./articulation-commands.ts";
+import {
+  applyTextCommand,
+  type AddChordSymbolParameters,
+  type AddLyricParameters,
+  type AddRehearsalMarkParameters,
+  type AddTextParameters,
+  type RemoveChordSymbolParameters,
+  type RemoveLyricParameters,
+  type RemoveRehearsalMarkParameters,
+  type RemoveTextParameters,
+  type TextCommand,
+} from "./text-commands.ts";
+import {
+  applyScoreInfoCommand,
+  type RenumberMeasuresParameters,
+  type ScoreInfoCommand,
+  type SetComposerParameters,
+  type SetMeasureNumberParameters,
+  type SetMovementTitleParameters,
+  type SetScoreTitleParameters,
+} from "./score-info.ts";
 
 export { commandEnvelopeSchema };
 
@@ -32,7 +110,52 @@ export type CommandType =
   | "InsertMeasure"
   | "DeleteMeasure"
   | "MoveToVoice"
-  | "TransposeRange";
+  | "TransposeRange"
+  | "AddPart"
+  | "RemovePart"
+  | "ReorderPart"
+  | "ChangeInstrument"
+  | "SplitMeasure"
+  | "MergeMeasures"
+  | "SetPickup"
+  | "SetClef"
+  | "SetKeySignature"
+  | "SetTimeSignature"
+  | "SetBarline"
+  | "RemoveBarline"
+  | "AddTie"
+  | "RemoveTie"
+  | "AddGraceNote"
+  | "RemoveGraceNote"
+  | "SwapVoices"
+  | "TransposePart"
+  | "AddSlur"
+  | "RemoveSlur"
+  | "AddHairpin"
+  | "RemoveHairpin"
+  | "AddEnding"
+  | "RemoveEnding"
+  | "AddRepeat"
+  | "RemoveRepeat"
+  | "AddArticulation"
+  | "RemoveArticulation"
+  | "SetTremolo"
+  | "RemoveTremolo"
+  | "SetNotehead"
+  | "RemoveNotehead"
+  | "AddLyric"
+  | "RemoveLyric"
+  | "AddChordSymbol"
+  | "RemoveChordSymbol"
+  | "AddRehearsalMark"
+  | "RemoveRehearsalMark"
+  | "AddText"
+  | "RemoveText"
+  | "SetScoreTitle"
+  | "SetMovementTitle"
+  | "SetComposer"
+  | "SetMeasureNumber"
+  | "RenumberMeasures";
 
 export type InternalCommandType = "RestoreEvent";
 
@@ -202,6 +325,294 @@ export type TransposeRangeCommand = BaseCommand<
   TransposeRangeParameters
 >;
 
+/** Target of a command that acts on the whole score (for example adding a part). */
+export interface ScoreTarget {
+  type: "score";
+}
+
+/** Target of a command that acts on one part. */
+export interface PartTarget {
+  type: "part";
+  partId: string;
+}
+
+/** Target of a command that acts on one measure, by part and measure number. */
+export interface MeasureRefTarget {
+  type: "measure";
+  partId: string;
+  measureNumber: string;
+}
+
+export type AddPartCommand = BaseCommand<
+  "AddPart",
+  ScoreTarget,
+  AddPartParameters
+>;
+
+export type RemovePartCommand = BaseCommand<
+  "RemovePart",
+  PartTarget,
+  RemovePartParameters
+>;
+
+export type ReorderPartCommand = BaseCommand<
+  "ReorderPart",
+  PartTarget,
+  ReorderPartParameters
+>;
+
+export type ChangeInstrumentCommand = BaseCommand<
+  "ChangeInstrument",
+  PartTarget,
+  ChangeInstrumentParameters
+>;
+
+export type SplitMeasureCommand = BaseCommand<
+  "SplitMeasure",
+  MeasureRefTarget,
+  SplitMeasureParameters
+>;
+
+export type MergeMeasuresCommand = BaseCommand<
+  "MergeMeasures",
+  MeasureRefTarget,
+  MergeMeasuresParameters
+>;
+
+export type SetPickupCommand = BaseCommand<
+  "SetPickup",
+  MeasureRefTarget,
+  SetPickupParameters
+>;
+
+export type SetClefCommand = BaseCommand<
+  "SetClef",
+  MeasureRefTarget,
+  SetClefParameters
+>;
+
+export type SetKeySignatureCommand = BaseCommand<
+  "SetKeySignature",
+  MeasureRefTarget,
+  SetKeySignatureParameters
+>;
+
+export type SetTimeSignatureCommand = BaseCommand<
+  "SetTimeSignature",
+  MeasureRefTarget,
+  SetTimeSignatureParameters
+>;
+
+export type SetBarlineCommand = BaseCommand<
+  "SetBarline",
+  MeasureRefTarget,
+  SetBarlineParameters
+>;
+
+export type RemoveBarlineCommand = BaseCommand<
+  "RemoveBarline",
+  MeasureRefTarget,
+  RemoveBarlineParameters
+>;
+
+export type AddTieCommand = BaseCommand<
+  "AddTie",
+  EventTarget,
+  AddTieParameters
+>;
+
+export type RemoveTieCommand = BaseCommand<
+  "RemoveTie",
+  EventTarget,
+  RemoveTieParameters
+>;
+
+export type AddGraceNoteCommand = BaseCommand<
+  "AddGraceNote",
+  EventTarget,
+  AddGraceNoteParameters
+>;
+
+export type RemoveGraceNoteCommand = BaseCommand<
+  "RemoveGraceNote",
+  EventTarget,
+  RemoveGraceNoteParameters
+>;
+
+export type SwapVoicesCommand = BaseCommand<
+  "SwapVoices",
+  MeasureRefTarget,
+  SwapVoicesParameters
+>;
+
+export type TransposePartCommand = BaseCommand<
+  "TransposePart",
+  PartTarget,
+  TransposePartParameters
+>;
+
+export type AddSlurCommand = BaseCommand<
+  "AddSlur",
+  EventTarget,
+  AddSlurParameters
+>;
+
+export type RemoveSlurCommand = BaseCommand<
+  "RemoveSlur",
+  EventTarget,
+  RemoveSlurParameters
+>;
+
+export type AddHairpinCommand = BaseCommand<
+  "AddHairpin",
+  EventTarget,
+  AddHairpinParameters
+>;
+
+export type RemoveHairpinCommand = BaseCommand<
+  "RemoveHairpin",
+  EventTarget,
+  RemoveHairpinParameters
+>;
+
+export type AddEndingCommand = BaseCommand<
+  "AddEnding",
+  MeasureRefTarget,
+  AddEndingParameters
+>;
+
+export type RemoveEndingCommand = BaseCommand<
+  "RemoveEnding",
+  MeasureRefTarget,
+  RemoveEndingParameters
+>;
+
+export type AddRepeatCommand = BaseCommand<
+  "AddRepeat",
+  MeasureRefTarget,
+  AddRepeatParameters
+>;
+
+export type RemoveRepeatCommand = BaseCommand<
+  "RemoveRepeat",
+  MeasureRefTarget,
+  RemoveRepeatParameters
+>;
+
+export type AddArticulationCommand = BaseCommand<
+  "AddArticulation",
+  EventTarget,
+  AddArticulationParameters
+>;
+
+export type RemoveArticulationCommand = BaseCommand<
+  "RemoveArticulation",
+  EventTarget,
+  RemoveArticulationParameters
+>;
+
+export type SetTremoloCommand = BaseCommand<
+  "SetTremolo",
+  EventTarget,
+  SetTremoloParameters
+>;
+
+export type RemoveTremoloCommand = BaseCommand<
+  "RemoveTremolo",
+  EventTarget,
+  RemoveTremoloParameters
+>;
+
+export type SetNoteheadCommand = BaseCommand<
+  "SetNotehead",
+  EventTarget,
+  SetNoteheadParameters
+>;
+
+export type RemoveNoteheadCommand = BaseCommand<
+  "RemoveNotehead",
+  EventTarget,
+  RemoveNoteheadParameters
+>;
+
+export type AddLyricCommand = BaseCommand<
+  "AddLyric",
+  EventTarget,
+  AddLyricParameters
+>;
+
+export type RemoveLyricCommand = BaseCommand<
+  "RemoveLyric",
+  EventTarget,
+  RemoveLyricParameters
+>;
+
+export type AddChordSymbolCommand = BaseCommand<
+  "AddChordSymbol",
+  EventTarget,
+  AddChordSymbolParameters
+>;
+
+export type RemoveChordSymbolCommand = BaseCommand<
+  "RemoveChordSymbol",
+  EventTarget,
+  RemoveChordSymbolParameters
+>;
+
+export type AddRehearsalMarkCommand = BaseCommand<
+  "AddRehearsalMark",
+  MeasureRefTarget,
+  AddRehearsalMarkParameters
+>;
+
+export type RemoveRehearsalMarkCommand = BaseCommand<
+  "RemoveRehearsalMark",
+  MeasureRefTarget,
+  RemoveRehearsalMarkParameters
+>;
+
+export type AddTextCommand = BaseCommand<
+  "AddText",
+  MeasureRefTarget,
+  AddTextParameters
+>;
+
+export type RemoveTextCommand = BaseCommand<
+  "RemoveText",
+  MeasureRefTarget,
+  RemoveTextParameters
+>;
+
+export type SetScoreTitleCommand = BaseCommand<
+  "SetScoreTitle",
+  ScoreTarget,
+  SetScoreTitleParameters
+>;
+
+export type SetMovementTitleCommand = BaseCommand<
+  "SetMovementTitle",
+  ScoreTarget,
+  SetMovementTitleParameters
+>;
+
+export type SetComposerCommand = BaseCommand<
+  "SetComposer",
+  ScoreTarget,
+  SetComposerParameters
+>;
+
+export type SetMeasureNumberCommand = BaseCommand<
+  "SetMeasureNumber",
+  MeasureRefTarget,
+  SetMeasureNumberParameters
+>;
+
+export type RenumberMeasuresCommand = BaseCommand<
+  "RenumberMeasures",
+  PartTarget,
+  RenumberMeasuresParameters
+>;
+
 export interface RestoreEventRepair {
   eventId: DocumentItemId;
   event: Item;
@@ -240,7 +651,52 @@ export type PublicCommand =
   | InsertMeasureCommand
   | DeleteMeasureCommand
   | MoveToVoiceCommand
-  | TransposeRangeCommand;
+  | TransposeRangeCommand
+  | AddPartCommand
+  | RemovePartCommand
+  | ReorderPartCommand
+  | ChangeInstrumentCommand
+  | SplitMeasureCommand
+  | MergeMeasuresCommand
+  | SetPickupCommand
+  | SetClefCommand
+  | SetKeySignatureCommand
+  | SetTimeSignatureCommand
+  | SetBarlineCommand
+  | RemoveBarlineCommand
+  | AddTieCommand
+  | RemoveTieCommand
+  | AddGraceNoteCommand
+  | RemoveGraceNoteCommand
+  | SwapVoicesCommand
+  | TransposePartCommand
+  | AddSlurCommand
+  | RemoveSlurCommand
+  | AddHairpinCommand
+  | RemoveHairpinCommand
+  | AddEndingCommand
+  | RemoveEndingCommand
+  | AddRepeatCommand
+  | RemoveRepeatCommand
+  | AddArticulationCommand
+  | RemoveArticulationCommand
+  | SetTremoloCommand
+  | RemoveTremoloCommand
+  | SetNoteheadCommand
+  | RemoveNoteheadCommand
+  | AddLyricCommand
+  | RemoveLyricCommand
+  | AddChordSymbolCommand
+  | RemoveChordSymbolCommand
+  | AddRehearsalMarkCommand
+  | RemoveRehearsalMarkCommand
+  | AddTextCommand
+  | RemoveTextCommand
+  | SetScoreTitleCommand
+  | SetMovementTitleCommand
+  | SetComposerCommand
+  | SetMeasureNumberCommand
+  | RenumberMeasuresCommand;
 
 export type Command =
   | PublicCommand
@@ -275,7 +731,72 @@ export interface CommandError {
     | "validation-failed"
     | "transaction-failed"
     | "nothing-to-undo"
-    | "nothing-to-redo";
+    | "nothing-to-redo"
+    | "part-id-exists"
+    | "cannot-remove-last-part"
+    | "instrument-not-found"
+    | "invalid-beat-type"
+    | "invalid-beats"
+    | "invalid-divisions"
+    | "invalid-fifths"
+    | "invalid-measures"
+    | "invalid-rest-duration"
+    | "invalid-split-point"
+    | "empty-measure"
+    | "measure-not-full"
+    | "measure-not-pickup"
+    | "merge-would-overflow"
+    | "missing-attributes"
+    | "multi-staff-split-unsupported"
+    | "non-integer-measure-number"
+    | "not-first-measure"
+    | "note-crosses-split"
+    | "invalid-clef"
+    | "invalid-staff"
+    | "invalid-barline"
+    | "invalid-time-signature"
+    | "time-change-blocked-by-notes"
+    | "multi-staff-time-change-unsupported"
+    | "barline-not-found"
+    | "tie-target-not-found"
+    | "tie-already-exists"
+    | "tie-not-found"
+    | "invalid-pitch"
+    | "grace-target-not-found"
+    | "invalid-voice"
+    | "key-not-found"
+    | "slur-target-not-found"
+    | "slur-already-exists"
+    | "slur-not-found"
+    | "hairpin-target-not-found"
+    | "hairpin-already-exists"
+    | "hairpin-not-found"
+    | "ending-already-exists"
+    | "ending-not-found"
+    | "repeat-already-exists"
+    | "repeat-not-found"
+    | "articulation-already-exists"
+    | "articulation-not-found"
+    | "invalid-articulation"
+    | "tremolo-already-set"
+    | "tremolo-not-found"
+    | "invalid-tremolo"
+    | "notehead-already-set"
+    | "notehead-not-found"
+    | "invalid-notehead"
+    | "unsupported-note"
+    | "lyric-already-exists"
+    | "lyric-not-found"
+    | "chord-already-exists"
+    | "chord-not-found"
+    | "rehearsal-already-exists"
+    | "rehearsal-not-found"
+    | "text-not-found"
+    | "measure-number-already-set"
+    | "renumber-not-invertible"
+    | "position-out-of-range"
+    | "position-target-not-found"
+    | "staves-mismatch";
   message: string;
   commandId?: string;
   commandIndex?: number;
@@ -861,8 +1382,1007 @@ function mutateCommand(
     case "TransposeRange":
       return transposeRange(score, command);
 
+    case "AddPart":
+      return delegateStructureCommand(score, {
+        type: "AddPart",
+        parameters: command.parameters,
+      });
+
+    case "RemovePart":
+      return delegateStructureCommand(score, {
+        type: "RemovePart",
+        parameters: command.parameters,
+      });
+
+    case "ReorderPart":
+      return delegateStructureCommand(score, {
+        type: "ReorderPart",
+        parameters: command.parameters,
+      });
+
+    case "ChangeInstrument":
+      return delegateStructureCommand(score, {
+        type: "ChangeInstrument",
+        parameters: command.parameters,
+      });
+
+    case "SplitMeasure":
+      return delegateMeasureCommand(score, {
+        type: "SplitMeasure",
+        parameters: command.parameters,
+      });
+
+    case "MergeMeasures":
+      return delegateMeasureCommand(score, {
+        type: "MergeMeasures",
+        parameters: command.parameters,
+      });
+
+    case "SetPickup":
+      return delegateMeasureCommand(score, {
+        type: "SetPickup",
+        parameters: command.parameters,
+      });
+
+    case "SetClef":
+      return delegateNotationCommand(score, {
+        type: "SetClef",
+        parameters: command.parameters,
+      });
+
+    case "SetKeySignature":
+      return delegateNotationCommand(score, {
+        type: "SetKeySignature",
+        parameters: command.parameters,
+      });
+
+    case "SetTimeSignature":
+      return delegateNotationCommand(score, {
+        type: "SetTimeSignature",
+        parameters: command.parameters,
+      });
+
+    case "SetBarline":
+      return delegateNotationCommand(score, {
+        type: "SetBarline",
+        parameters: command.parameters,
+      });
+
+    case "RemoveBarline":
+      return delegateNotationCommand(score, {
+        type: "RemoveBarline",
+        parameters: command.parameters,
+      });
+
+    case "AddTie":
+      return delegateNoteCommand(score, {
+        type: "AddTie",
+        parameters: { eventId: command.target.eventId },
+      });
+
+    case "RemoveTie":
+      return delegateNoteCommand(score, {
+        type: "RemoveTie",
+        parameters: { eventId: command.target.eventId },
+      });
+
+    case "AddGraceNote":
+      return delegateNoteCommand(score, {
+        type: "AddGraceNote",
+        parameters: {
+          eventId: command.target.eventId,
+          step: command.parameters.step,
+          alter: command.parameters.alter,
+          octave: command.parameters.octave,
+          type: command.parameters.type,
+        },
+      });
+
+    case "RemoveGraceNote":
+      return delegateNoteCommand(score, {
+        type: "RemoveGraceNote",
+        parameters: { eventId: command.target.eventId },
+      });
+
+    case "SwapVoices":
+      return delegateNoteCommand(score, {
+        type: "SwapVoices",
+        parameters: command.parameters,
+      });
+
+    case "TransposePart":
+      return delegateNoteCommand(score, {
+        type: "TransposePart",
+        parameters: command.parameters,
+      });
+
+    case "AddSlur":
+      return delegateLineCommand(score, {
+        type: "AddSlur",
+        parameters: {
+          startEventId: command.target.eventId,
+          endEventId: command.parameters.endEventId,
+        },
+      });
+
+    case "RemoveSlur":
+      return delegateLineCommand(score, {
+        type: "RemoveSlur",
+        parameters: {
+          startEventId: command.target.eventId,
+          endEventId: command.parameters.endEventId,
+        },
+      });
+
+    case "AddHairpin":
+      return delegateLineCommand(score, {
+        type: "AddHairpin",
+        parameters: {
+          startEventId: command.target.eventId,
+          endEventId: command.parameters.endEventId,
+          kind: command.parameters.kind,
+        },
+      });
+
+    case "RemoveHairpin":
+      return delegateLineCommand(score, {
+        type: "RemoveHairpin",
+        parameters: {
+          startEventId: command.target.eventId,
+          endEventId: command.parameters.endEventId,
+        },
+      });
+
+    case "AddEnding":
+      return delegateLineCommand(score, {
+        type: "AddEnding",
+        parameters: command.parameters,
+      });
+
+    case "RemoveEnding":
+      return delegateLineCommand(score, {
+        type: "RemoveEnding",
+        parameters: command.parameters,
+      });
+
+    case "AddRepeat":
+      return delegateLineCommand(score, {
+        type: "AddRepeat",
+        parameters: command.parameters,
+      });
+
+    case "RemoveRepeat":
+      return delegateLineCommand(score, {
+        type: "RemoveRepeat",
+        parameters: command.parameters,
+      });
+
+    case "AddArticulation":
+      return delegateArticulationCommand(score, {
+        type: "AddArticulation",
+        parameters: {
+          eventId: command.target.eventId,
+          kind: command.parameters.kind,
+        },
+      });
+
+    case "RemoveArticulation":
+      return delegateArticulationCommand(score, {
+        type: "RemoveArticulation",
+        parameters: {
+          eventId: command.target.eventId,
+          kind: command.parameters.kind,
+        },
+      });
+
+    case "SetTremolo":
+      return delegateArticulationCommand(score, {
+        type: "SetTremolo",
+        parameters: {
+          eventId: command.target.eventId,
+          marks: command.parameters.marks,
+        },
+      });
+
+    case "RemoveTremolo":
+      return delegateArticulationCommand(score, {
+        type: "RemoveTremolo",
+        parameters: { eventId: command.target.eventId },
+      });
+
+    case "SetNotehead":
+      return delegateArticulationCommand(score, {
+        type: "SetNotehead",
+        parameters: {
+          eventId: command.target.eventId,
+          notehead: command.parameters.notehead,
+        },
+      });
+
+    case "RemoveNotehead":
+      return delegateArticulationCommand(score, {
+        type: "RemoveNotehead",
+        parameters: { eventId: command.target.eventId },
+      });
+
+    case "AddLyric":
+      return delegateTextCommand(score, {
+        type: "AddLyric",
+        parameters: {
+          eventId: command.target.eventId,
+          text: command.parameters.text,
+          syllabic: command.parameters.syllabic,
+          number: command.parameters.number,
+        },
+      });
+
+    case "RemoveLyric":
+      return delegateTextCommand(score, {
+        type: "RemoveLyric",
+        parameters: {
+          eventId: command.target.eventId,
+          number: command.parameters.number,
+        },
+      });
+
+    case "AddChordSymbol":
+      return delegateTextCommand(score, {
+        type: "AddChordSymbol",
+        parameters: {
+          eventId: command.target.eventId,
+          rootStep: command.parameters.rootStep,
+          rootAlter: command.parameters.rootAlter,
+          kind: command.parameters.kind,
+          kindText: command.parameters.kindText,
+          bassStep: command.parameters.bassStep,
+          bassAlter: command.parameters.bassAlter,
+        },
+      });
+
+    case "RemoveChordSymbol":
+      return delegateTextCommand(score, {
+        type: "RemoveChordSymbol",
+        parameters: { eventId: command.target.eventId },
+      });
+
+    case "AddRehearsalMark":
+      return delegateTextCommand(score, {
+        type: "AddRehearsalMark",
+        parameters: {
+          partId: command.target.partId,
+          measureNumber: command.target.measureNumber,
+          text: command.parameters.text,
+        },
+      });
+
+    case "RemoveRehearsalMark":
+      return delegateTextCommand(score, {
+        type: "RemoveRehearsalMark",
+        parameters: {
+          partId: command.target.partId,
+          measureNumber: command.target.measureNumber,
+        },
+      });
+
+    case "AddText":
+      return delegateTextCommand(score, {
+        type: "AddText",
+        parameters: {
+          partId: command.target.partId,
+          measureNumber: command.target.measureNumber,
+          text: command.parameters.text,
+          placement: command.parameters.placement,
+        },
+      });
+
+    case "RemoveText":
+      return delegateTextCommand(score, {
+        type: "RemoveText",
+        parameters: {
+          partId: command.target.partId,
+          measureNumber: command.target.measureNumber,
+          text: command.parameters.text,
+        },
+      });
+
+    case "SetScoreTitle":
+      return delegateScoreInfoCommand(score, {
+        type: "SetScoreTitle",
+        parameters: { title: command.parameters.title },
+      });
+
+    case "SetMovementTitle":
+      return delegateScoreInfoCommand(score, {
+        type: "SetMovementTitle",
+        parameters: { movementTitle: command.parameters.movementTitle },
+      });
+
+    case "SetComposer":
+      return delegateScoreInfoCommand(score, {
+        type: "SetComposer",
+        parameters: { composer: command.parameters.composer },
+      });
+
+    case "SetMeasureNumber":
+      return delegateScoreInfoCommand(score, {
+        type: "SetMeasureNumber",
+        parameters: {
+          partId: command.target.partId,
+          measureNumber: command.target.measureNumber,
+          newNumber: command.parameters.newNumber,
+        },
+      });
+
+    case "RenumberMeasures":
+      return delegateScoreInfoCommand(score, {
+        type: "RenumberMeasures",
+        parameters: {
+          partId: command.target.partId,
+          start: command.parameters.start,
+        },
+      });
+
     case "RestoreEvent":
       return restoreEvent(score, command);
+  }
+}
+
+/**
+ * Runs a structure command (part add/remove/reorder/change) and wraps its
+ * inverse back into an editor command, so part operations travel the same
+ * apply/undo path as every other command.
+ */
+function delegateStructureCommand(
+  score: Score,
+  command: StructureCommand,
+): MutationResult {
+  const result = applyStructureCommand(score, command);
+
+  if (!result.ok) {
+    return failure(
+      result.error.code as CommandError["code"],
+      result.error.message,
+    );
+  }
+
+  return success(result.score, structureInverseToCommand(result.inverse));
+}
+
+function structureInverseToCommand(inverse: StructureCommand): Command {
+  switch (inverse.type) {
+    case "AddPart":
+      return {
+        type: "AddPart",
+        target: { type: "score" },
+        parameters: inverse.parameters,
+        preconditions: {},
+        metadata: { source: "undo", label: "Undo part removal" },
+      };
+
+    case "RemovePart":
+      return {
+        type: "RemovePart",
+        target: { type: "part", partId: inverse.parameters.partId },
+        parameters: inverse.parameters,
+        preconditions: {},
+        metadata: { source: "undo", label: "Undo part addition" },
+      };
+
+    case "ReorderPart":
+      return {
+        type: "ReorderPart",
+        target: { type: "part", partId: inverse.parameters.partId },
+        parameters: inverse.parameters,
+        preconditions: {},
+        metadata: { source: "undo", label: "Undo part reorder" },
+      };
+
+    case "ChangeInstrument":
+      return {
+        type: "ChangeInstrument",
+        target: { type: "part", partId: inverse.parameters.partId },
+        parameters: inverse.parameters,
+        preconditions: {},
+        metadata: { source: "undo", label: "Undo instrument change" },
+      };
+  }
+}
+
+/**
+ * Runs a measure command (split/merge/pickup) and wraps its inverse back
+ * into an editor command, so measure operations travel the same apply/undo
+ * path as every other command.
+ */
+function delegateMeasureCommand(
+  score: Score,
+  command: MeasureCommand,
+): MutationResult {
+  const result = applyMeasureCommand(score, command);
+
+  if (!result.ok) {
+    return failure(
+      result.error.code as CommandError["code"],
+      result.error.message,
+    );
+  }
+
+  return success(result.score, measureInverseToCommand(result.inverse));
+}
+
+function measureInverseToCommand(inverse: MeasureCommand): Command {
+  switch (inverse.type) {
+    case "SplitMeasure":
+      return {
+        type: "SplitMeasure",
+        target: {
+          type: "measure",
+          partId: inverse.parameters.partId,
+          measureNumber: inverse.parameters.measureNumber,
+        },
+        parameters: inverse.parameters,
+        preconditions: {},
+        metadata: { source: "undo", label: "Undo measure merge" },
+      };
+
+    case "MergeMeasures":
+      return {
+        type: "MergeMeasures",
+        target: {
+          type: "measure",
+          partId: inverse.parameters.partId,
+          measureNumber: inverse.parameters.measureNumber,
+        },
+        parameters: inverse.parameters,
+        preconditions: {},
+        metadata: { source: "undo", label: "Undo measure split" },
+      };
+
+    case "SetPickup":
+      return {
+        type: "SetPickup",
+        target: {
+          type: "measure",
+          partId: inverse.parameters.partId,
+          measureNumber: inverse.parameters.measureNumber,
+        },
+        parameters: inverse.parameters,
+        preconditions: {},
+        metadata: { source: "undo", label: "Undo pickup change" },
+      };
+  }
+}
+
+/**
+ * Runs a notation command (clef/key/time/barline) and wraps its inverse
+ * back into an editor command, so notation operations travel the same
+ * apply/undo path as every other command.
+ */
+function delegateNotationCommand(
+  score: Score,
+  command: NotationCommand,
+): MutationResult {
+  const result = applyNotationCommand(score, command);
+
+  if (!result.ok) {
+    return failure(
+      result.error.code as CommandError["code"],
+      result.error.message,
+    );
+  }
+
+  return success(result.score, notationInverseToCommand(result.inverse));
+}
+
+/**
+ * Runs a note command (tie/grace/voice/transpose) and wraps its inverse
+ * back into an editor command, so note operations travel the same
+ * apply/undo path as every other command.
+ */
+function delegateNoteCommand(
+  score: Score,
+  command: NoteCommand,
+): MutationResult {
+  const result = applyNoteCommand(score, command);
+
+  if (!result.ok) {
+    return failure(
+      result.error.code as CommandError["code"],
+      result.error.message,
+    );
+  }
+
+  return success(result.score, noteInverseToCommand(result.inverse));
+}
+
+function noteInverseToCommand(inverse: NoteCommand): Command {
+  switch (inverse.type) {
+    case "AddTie":
+      return {
+        type: "AddTie",
+        target: { type: "event", eventId: inverse.parameters.eventId },
+        parameters: inverse.parameters,
+        preconditions: {},
+        metadata: { source: "undo", label: "Undo tie removal" },
+      };
+
+    case "RemoveTie":
+      return {
+        type: "RemoveTie",
+        target: { type: "event", eventId: inverse.parameters.eventId },
+        parameters: inverse.parameters,
+        preconditions: {},
+        metadata: { source: "undo", label: "Undo tie addition" },
+      };
+
+    case "AddGraceNote":
+      return {
+        type: "AddGraceNote",
+        target: { type: "event", eventId: inverse.parameters.eventId },
+        parameters: inverse.parameters,
+        preconditions: {},
+        metadata: { source: "undo", label: "Undo grace note removal" },
+      };
+
+    case "RemoveGraceNote":
+      return {
+        type: "RemoveGraceNote",
+        target: { type: "event", eventId: inverse.parameters.eventId },
+        parameters: inverse.parameters,
+        preconditions: {},
+        metadata: { source: "undo", label: "Undo grace note addition" },
+      };
+
+    case "SwapVoices":
+      return {
+        type: "SwapVoices",
+        target: {
+          type: "measure",
+          partId: inverse.parameters.partId,
+          measureNumber: inverse.parameters.measureNumber,
+        },
+        parameters: inverse.parameters,
+        preconditions: {},
+        metadata: { source: "undo", label: "Undo voice swap" },
+      };
+
+    case "TransposePart":
+      return {
+        type: "TransposePart",
+        target: { type: "part", partId: inverse.parameters.partId },
+        parameters: inverse.parameters,
+        preconditions: {},
+        metadata: { source: "undo", label: "Undo transposition" },
+      };
+  }
+}
+
+/**
+ * Runs a line command (slur/hairpin/ending/repeat) and wraps its inverse
+ * back into an editor command, so line operations travel the same
+ * apply/undo path as every other command.
+ */
+function delegateLineCommand(
+  score: Score,
+  command: LineCommand,
+): MutationResult {
+  const result = applyLineCommand(score, command);
+
+  if (!result.ok) {
+    return failure(
+      result.error.code as CommandError["code"],
+      result.error.message,
+    );
+  }
+
+  return success(result.score, lineInverseToCommand(result.inverse));
+}
+
+function lineInverseToCommand(inverse: LineCommand): Command {
+  switch (inverse.type) {
+    case "AddSlur":
+      return {
+        type: "AddSlur",
+        target: { type: "event", eventId: inverse.parameters.startEventId },
+        parameters: inverse.parameters,
+        preconditions: {},
+        metadata: { source: "undo", label: "Undo slur removal" },
+      };
+
+    case "RemoveSlur":
+      return {
+        type: "RemoveSlur",
+        target: { type: "event", eventId: inverse.parameters.startEventId },
+        parameters: inverse.parameters,
+        preconditions: {},
+        metadata: { source: "undo", label: "Undo slur addition" },
+      };
+
+    case "AddHairpin":
+      return {
+        type: "AddHairpin",
+        target: { type: "event", eventId: inverse.parameters.startEventId },
+        parameters: inverse.parameters,
+        preconditions: {},
+        metadata: { source: "undo", label: "Undo hairpin removal" },
+      };
+
+    case "RemoveHairpin":
+      return {
+        type: "RemoveHairpin",
+        target: { type: "event", eventId: inverse.parameters.startEventId },
+        parameters: inverse.parameters,
+        preconditions: {},
+        metadata: { source: "undo", label: "Undo hairpin addition" },
+      };
+
+    case "AddEnding":
+      return {
+        type: "AddEnding",
+        target: {
+          type: "measure",
+          partId: inverse.parameters.partId,
+          measureNumber: inverse.parameters.measureNumber,
+        },
+        parameters: inverse.parameters,
+        preconditions: {},
+        metadata: { source: "undo", label: "Undo ending removal" },
+      };
+
+    case "RemoveEnding":
+      return {
+        type: "RemoveEnding",
+        target: {
+          type: "measure",
+          partId: inverse.parameters.partId,
+          measureNumber: inverse.parameters.measureNumber,
+        },
+        parameters: inverse.parameters,
+        preconditions: {},
+        metadata: { source: "undo", label: "Undo ending addition" },
+      };
+
+    case "AddRepeat":
+      return {
+        type: "AddRepeat",
+        target: {
+          type: "measure",
+          partId: inverse.parameters.partId,
+          measureNumber: inverse.parameters.measureNumber,
+        },
+        parameters: inverse.parameters,
+        preconditions: {},
+        metadata: { source: "undo", label: "Undo repeat removal" },
+      };
+
+    case "RemoveRepeat":
+      return {
+        type: "RemoveRepeat",
+        target: {
+          type: "measure",
+          partId: inverse.parameters.partId,
+          measureNumber: inverse.parameters.measureNumber,
+        },
+        parameters: inverse.parameters,
+        preconditions: {},
+        metadata: { source: "undo", label: "Undo repeat addition" },
+      };
+  }
+}
+
+/**
+ * Runs an articulation command (articulation/tremolo/notehead) and wraps
+ * its inverse back into an editor command, so articulation operations
+ * travel the same apply/undo path as every other command.
+ */
+function delegateArticulationCommand(
+  score: Score,
+  command: ArticulationCommand,
+): MutationResult {
+  const result = applyArticulationCommand(score, command);
+
+  if (!result.ok) {
+    return failure(
+      result.error.code as CommandError["code"],
+      result.error.message,
+    );
+  }
+
+  return success(result.score, articulationInverseToCommand(result.inverse));
+}
+
+function articulationInverseToCommand(inverse: ArticulationCommand): Command {
+  switch (inverse.type) {
+    case "AddArticulation":
+      return {
+        type: "AddArticulation",
+        target: { type: "event", eventId: inverse.parameters.eventId },
+        parameters: inverse.parameters,
+        preconditions: {},
+        metadata: { source: "undo", label: "Undo articulation removal" },
+      };
+
+    case "RemoveArticulation":
+      return {
+        type: "RemoveArticulation",
+        target: { type: "event", eventId: inverse.parameters.eventId },
+        parameters: inverse.parameters,
+        preconditions: {},
+        metadata: { source: "undo", label: "Undo articulation addition" },
+      };
+
+    case "SetTremolo":
+      return {
+        type: "SetTremolo",
+        target: { type: "event", eventId: inverse.parameters.eventId },
+        parameters: inverse.parameters,
+        preconditions: {},
+        metadata: { source: "undo", label: "Undo tremolo removal" },
+      };
+
+    case "RemoveTremolo":
+      return {
+        type: "RemoveTremolo",
+        target: { type: "event", eventId: inverse.parameters.eventId },
+        parameters: inverse.parameters,
+        preconditions: {},
+        metadata: { source: "undo", label: "Undo tremolo addition" },
+      };
+
+    case "SetNotehead":
+      return {
+        type: "SetNotehead",
+        target: { type: "event", eventId: inverse.parameters.eventId },
+        parameters: inverse.parameters,
+        preconditions: {},
+        metadata: { source: "undo", label: "Undo notehead removal" },
+      };
+
+    case "RemoveNotehead":
+      return {
+        type: "RemoveNotehead",
+        target: { type: "event", eventId: inverse.parameters.eventId },
+        parameters: inverse.parameters,
+        preconditions: {},
+        metadata: { source: "undo", label: "Undo notehead addition" },
+      };
+  }
+}
+
+/**
+ * Runs a text command (lyric/chord symbol/rehearsal mark/text) and wraps
+ * its inverse back into an editor command, so text operations travel the
+ * same apply/undo path as every other command.
+ */
+function delegateTextCommand(score: Score, command: TextCommand): MutationResult {
+  const result = applyTextCommand(score, command);
+
+  if (!result.ok) {
+    return failure(
+      result.error.code as CommandError["code"],
+      result.error.message,
+    );
+  }
+
+  return success(result.score, textInverseToCommand(result.inverse));
+}
+
+function textInverseToCommand(inverse: TextCommand): Command {
+  switch (inverse.type) {
+    case "AddLyric":
+      return {
+        type: "AddLyric",
+        target: { type: "event", eventId: inverse.parameters.eventId },
+        parameters: inverse.parameters,
+        preconditions: {},
+        metadata: { source: "undo", label: "Undo lyric removal" },
+      };
+
+    case "RemoveLyric":
+      return {
+        type: "RemoveLyric",
+        target: { type: "event", eventId: inverse.parameters.eventId },
+        parameters: inverse.parameters,
+        preconditions: {},
+        metadata: { source: "undo", label: "Undo lyric addition" },
+      };
+
+    case "AddChordSymbol":
+      return {
+        type: "AddChordSymbol",
+        target: { type: "event", eventId: inverse.parameters.eventId },
+        parameters: inverse.parameters,
+        preconditions: {},
+        metadata: { source: "undo", label: "Undo chord symbol removal" },
+      };
+
+    case "RemoveChordSymbol":
+      return {
+        type: "RemoveChordSymbol",
+        target: { type: "event", eventId: inverse.parameters.eventId },
+        parameters: inverse.parameters,
+        preconditions: {},
+        metadata: { source: "undo", label: "Undo chord symbol addition" },
+      };
+
+    case "AddRehearsalMark":
+      return {
+        type: "AddRehearsalMark",
+        target: {
+          type: "measure",
+          partId: inverse.parameters.partId,
+          measureNumber: inverse.parameters.measureNumber,
+        },
+        parameters: inverse.parameters,
+        preconditions: {},
+        metadata: { source: "undo", label: "Undo rehearsal mark removal" },
+      };
+
+    case "RemoveRehearsalMark":
+      return {
+        type: "RemoveRehearsalMark",
+        target: {
+          type: "measure",
+          partId: inverse.parameters.partId,
+          measureNumber: inverse.parameters.measureNumber,
+        },
+        parameters: inverse.parameters,
+        preconditions: {},
+        metadata: { source: "undo", label: "Undo rehearsal mark addition" },
+      };
+
+    case "AddText":
+      return {
+        type: "AddText",
+        target: {
+          type: "measure",
+          partId: inverse.parameters.partId,
+          measureNumber: inverse.parameters.measureNumber,
+        },
+        parameters: inverse.parameters,
+        preconditions: {},
+        metadata: { source: "undo", label: "Undo text removal" },
+      };
+
+    case "RemoveText":
+      return {
+        type: "RemoveText",
+        target: {
+          type: "measure",
+          partId: inverse.parameters.partId,
+          measureNumber: inverse.parameters.measureNumber,
+        },
+        parameters: inverse.parameters,
+        preconditions: {},
+        metadata: { source: "undo", label: "Undo text addition" },
+      };
+  }
+}
+
+/**
+ * Runs a Score Info command (title/composer/measure numbers) and wraps
+ * its inverse back into an editor command, so Score Info operations travel
+ * the same apply/undo path as every other command.
+ */
+function delegateScoreInfoCommand(
+  score: Score,
+  command: ScoreInfoCommand,
+): MutationResult {
+  const result = applyScoreInfoCommand(score, command);
+
+  if (!result.ok) {
+    return failure(
+      result.error.code as CommandError["code"],
+      result.error.message,
+    );
+  }
+
+  return success(result.score, scoreInfoInverseToCommand(result.inverse));
+}
+
+function scoreInfoInverseToCommand(inverse: ScoreInfoCommand): Command {
+  switch (inverse.type) {
+    case "SetScoreTitle":
+      return {
+        type: "SetScoreTitle",
+        target: { type: "score" },
+        parameters: inverse.parameters,
+        preconditions: {},
+        metadata: { source: "undo", label: "Undo title change" },
+      };
+
+    case "SetMovementTitle":
+      return {
+        type: "SetMovementTitle",
+        target: { type: "score" },
+        parameters: inverse.parameters,
+        preconditions: {},
+        metadata: { source: "undo", label: "Undo movement title change" },
+      };
+
+    case "SetComposer":
+      return {
+        type: "SetComposer",
+        target: { type: "score" },
+        parameters: inverse.parameters,
+        preconditions: {},
+        metadata: { source: "undo", label: "Undo composer change" },
+      };
+
+    case "SetMeasureNumber":
+      return {
+        type: "SetMeasureNumber",
+        target: {
+          type: "measure",
+          partId: inverse.parameters.partId,
+          measureNumber: inverse.parameters.measureNumber,
+        },
+        parameters: inverse.parameters,
+        preconditions: {},
+        metadata: { source: "undo", label: "Undo measure number change" },
+      };
+
+    case "RenumberMeasures":
+      return {
+        type: "RenumberMeasures",
+        target: { type: "part", partId: inverse.parameters.partId },
+        parameters: inverse.parameters,
+        preconditions: {},
+        metadata: { source: "undo", label: "Undo measure renumbering" },
+      };
+  }
+}
+
+function notationInverseToCommand(inverse: NotationCommand): Command {
+  const target = {
+    type: "measure" as const,
+    partId: inverse.parameters.partId,
+    measureNumber: inverse.parameters.measureNumber,
+  };
+  switch (inverse.type) {
+    case "SetClef":
+      return {
+        type: "SetClef",
+        target,
+        parameters: inverse.parameters,
+        preconditions: {},
+        metadata: { source: "undo", label: "Undo clef change" },
+      };
+
+    case "SetKeySignature":
+      return {
+        type: "SetKeySignature",
+        target,
+        parameters: inverse.parameters,
+        preconditions: {},
+        metadata: { source: "undo", label: "Undo key change" },
+      };
+
+    case "SetTimeSignature":
+      return {
+        type: "SetTimeSignature",
+        target,
+        parameters: inverse.parameters,
+        preconditions: {},
+        metadata: { source: "undo", label: "Undo time change" },
+      };
+
+    case "SetBarline":
+      return {
+        type: "SetBarline",
+        target,
+        parameters: inverse.parameters,
+        preconditions: {},
+        metadata: { source: "undo", label: "Undo barline change" },
+      };
+
+    case "RemoveBarline":
+      return {
+        type: "RemoveBarline",
+        target,
+        parameters: inverse.parameters,
+        preconditions: {},
+        metadata: { source: "undo", label: "Undo barline removal" },
+      };
   }
 }
 
@@ -2332,6 +3852,51 @@ function validateCommandShape(
     "DeleteMeasure",
     "MoveToVoice",
     "TransposeRange",
+    "AddPart",
+    "RemovePart",
+    "ReorderPart",
+    "ChangeInstrument",
+    "SplitMeasure",
+    "MergeMeasures",
+    "SetPickup",
+    "SetClef",
+    "SetKeySignature",
+    "SetTimeSignature",
+    "SetBarline",
+    "RemoveBarline",
+    "AddTie",
+    "RemoveTie",
+    "AddGraceNote",
+    "RemoveGraceNote",
+    "SwapVoices",
+    "TransposePart",
+    "AddSlur",
+    "RemoveSlur",
+    "AddHairpin",
+    "RemoveHairpin",
+    "AddEnding",
+    "RemoveEnding",
+    "AddRepeat",
+    "RemoveRepeat",
+    "AddArticulation",
+    "RemoveArticulation",
+    "SetTremolo",
+    "RemoveTremolo",
+    "SetNotehead",
+    "RemoveNotehead",
+    "AddLyric",
+    "RemoveLyric",
+    "AddChordSymbol",
+    "RemoveChordSymbol",
+    "AddRehearsalMark",
+    "RemoveRehearsalMark",
+    "AddText",
+    "RemoveText",
+    "SetScoreTitle",
+    "SetMovementTitle",
+    "SetComposer",
+    "SetMeasureNumber",
+    "RenumberMeasures",
     "RestoreEvent",
   ]);
 

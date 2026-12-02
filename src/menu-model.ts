@@ -49,6 +49,48 @@ export type MenuAction =
   | "commandSearch"
   | "keyboardShortcuts"
   | "about"
+  | "addPart"
+  | "removePart"
+  | "movePartUp"
+  | "movePartDown"
+  | "changeInstrument"
+  | "splitMeasure"
+  | "mergeMeasures"
+  | "togglePickup"
+  | "setClef"
+  | "setKeySignature"
+  | "setTimeSignature"
+  | "setBarline"
+  | "addTie"
+  | "removeTie"
+  | "addGraceNote"
+  | "removeGraceNote"
+  | "swapVoices"
+  | "transposePart"
+  | "addSlur"
+  | "removeSlur"
+  | "addHairpin"
+  | "removeHairpin"
+  | "addEnding"
+  | "removeEnding"
+  | "addRepeat"
+  | "removeRepeat"
+  | "addArticulation"
+  | "removeArticulation"
+  | "setTremolo"
+  | "removeTremolo"
+  | "setNotehead"
+  | "removeNotehead"
+  | "addLyric"
+  | "removeLyric"
+  | "addChordSymbol"
+  | "removeChordSymbol"
+  | "addRehearsalMark"
+  | "removeRehearsalMark"
+  | "addText"
+  | "removeText"
+  | "setMeasureNumber"
+  | "renumberMeasures"
   | "noop";
 
 export type MenuEnabledWhen =
@@ -168,7 +210,7 @@ export function menuModel(): Menu[] {
         {
           id: "file-score-info",
           label: "악보 정보",
-          action: "noop",
+          action: "scoreInfo",
           enabledWhen: "always",
         },
         {
@@ -205,7 +247,7 @@ export function menuModel(): Menu[] {
             {
               id: "file-export-svg",
               label: "SVG",
-              action: "noop",
+              action: "exportSvg",
               enabledWhen: "always",
             },
             {
@@ -313,6 +355,24 @@ export function menuModel(): Menu[] {
           action: "noop",
           enabledWhen: "always",
           shortcut: "Delete",
+        },
+        {
+          id: "edit-split-measure",
+          label: "마디 나누기",
+          action: "splitMeasure",
+          enabledWhen: "hasSelection",
+        },
+        {
+          id: "edit-merge-measures",
+          label: "마디 합치기",
+          action: "mergeMeasures",
+          enabledWhen: "hasSelection",
+        },
+        {
+          id: "edit-toggle-pickup",
+          label: "못갖춘마디",
+          action: "togglePickup",
+          enabledWhen: "hasSelection",
         },
         {
           id: "edit-inspector",
@@ -447,7 +507,7 @@ export function menuModel(): Menu[] {
         {
           id: "insert-instrument",
           label: "악기",
-          action: "noop",
+          action: "addPart",
           enabledWhen: "always",
         },
         {
@@ -541,6 +601,204 @@ export function menuModel(): Menu[] {
       label: "서식",
       items: [
         {
+          id: "format-set-clef",
+          label: "음자리표 변경",
+          action: "setClef",
+          enabledWhen: "hasSelection",
+        },
+        {
+          id: "format-set-key-signature",
+          label: "조표 변경",
+          action: "setKeySignature",
+          enabledWhen: "hasSelection",
+        },
+        {
+          id: "format-set-time-signature",
+          label: "박자표 변경",
+          action: "setTimeSignature",
+          enabledWhen: "hasSelection",
+        },
+        {
+          id: "format-set-barline",
+          label: "마디선 변경",
+          action: "setBarline",
+          enabledWhen: "hasSelection",
+        },
+        {
+          id: "format-add-tie",
+          label: "이음표 추가",
+          action: "addTie",
+          enabledWhen: "hasSelection",
+        },
+        {
+          id: "format-remove-tie",
+          label: "이음표 제거",
+          action: "removeTie",
+          enabledWhen: "hasSelection",
+        },
+        {
+          id: "format-add-grace-note",
+          label: "꾸밈음 추가",
+          action: "addGraceNote",
+          enabledWhen: "hasSelection",
+        },
+        {
+          id: "format-remove-grace-note",
+          label: "꾸밈음 제거",
+          action: "removeGraceNote",
+          enabledWhen: "hasSelection",
+        },
+        {
+          id: "format-swap-voices",
+          label: "보이스 바꾸기",
+          action: "swapVoices",
+          enabledWhen: "hasSelection",
+        },
+        {
+          id: "format-add-slur",
+          label: "슬러 추가",
+          action: "addSlur",
+          enabledWhen: "hasSelection",
+        },
+        {
+          id: "format-remove-slur",
+          label: "슬러 제거",
+          action: "removeSlur",
+          enabledWhen: "hasSelection",
+        },
+        {
+          id: "format-add-hairpin",
+          label: "헤어핀 추가",
+          action: "addHairpin",
+          enabledWhen: "hasSelection",
+        },
+        {
+          id: "format-remove-hairpin",
+          label: "헤어핀 제거",
+          action: "removeHairpin",
+          enabledWhen: "hasSelection",
+        },
+        {
+          id: "format-add-ending",
+          label: "반복 엔딩 추가",
+          action: "addEnding",
+          enabledWhen: "hasSelection",
+        },
+        {
+          id: "format-remove-ending",
+          label: "반복 엔딩 제거",
+          action: "removeEnding",
+          enabledWhen: "hasSelection",
+        },
+        {
+          id: "format-add-repeat",
+          label: "반복 마디선 추가",
+          action: "addRepeat",
+          enabledWhen: "hasSelection",
+        },
+        {
+          id: "format-remove-repeat",
+          label: "반복 마디선 제거",
+          action: "removeRepeat",
+          enabledWhen: "hasSelection",
+        },
+        {
+          id: "format-add-articulation",
+          label: "아티큘레이션 추가",
+          action: "addArticulation",
+          enabledWhen: "hasSelection",
+        },
+        {
+          id: "format-remove-articulation",
+          label: "아티큘레이션 제거",
+          action: "removeArticulation",
+          enabledWhen: "hasSelection",
+        },
+        {
+          id: "format-set-tremolo",
+          label: "트레몰로 추가",
+          action: "setTremolo",
+          enabledWhen: "hasSelection",
+        },
+        {
+          id: "format-remove-tremolo",
+          label: "트레몰로 제거",
+          action: "removeTremolo",
+          enabledWhen: "hasSelection",
+        },
+        {
+          id: "format-set-notehead",
+          label: "음표머리 변경",
+          action: "setNotehead",
+          enabledWhen: "hasSelection",
+        },
+        {
+          id: "format-remove-notehead",
+          label: "음표머리 제거",
+          action: "removeNotehead",
+          enabledWhen: "hasSelection",
+        },
+        {
+          id: "format-add-lyric",
+          label: "가사 추가",
+          action: "addLyric",
+          enabledWhen: "hasSelection",
+        },
+        {
+          id: "format-remove-lyric",
+          label: "가사 제거",
+          action: "removeLyric",
+          enabledWhen: "hasSelection",
+        },
+        {
+          id: "format-add-chord-symbol",
+          label: "코드 기호 추가",
+          action: "addChordSymbol",
+          enabledWhen: "hasSelection",
+        },
+        {
+          id: "format-remove-chord-symbol",
+          label: "코드 기호 제거",
+          action: "removeChordSymbol",
+          enabledWhen: "hasSelection",
+        },
+        {
+          id: "format-add-rehearsal-mark",
+          label: "리허설 마크 추가",
+          action: "addRehearsalMark",
+          enabledWhen: "hasSelection",
+        },
+        {
+          id: "format-remove-rehearsal-mark",
+          label: "리허설 마크 제거",
+          action: "removeRehearsalMark",
+          enabledWhen: "hasSelection",
+        },
+        {
+          id: "format-add-text",
+          label: "텍스트 추가",
+          action: "addText",
+          enabledWhen: "hasSelection",
+        },
+        {
+          id: "format-remove-text",
+          label: "텍스트 제거",
+          action: "removeText",
+          enabledWhen: "hasSelection",
+        },
+        {
+          id: "format-set-measure-number",
+          label: "마디 번호 변경",
+          action: "setMeasureNumber",
+          enabledWhen: "hasSelection",
+        },
+        {
+          id: "format-renumber-measures",
+          label: "마디 다시 매기기",
+          action: "renumberMeasures",
+          enabledWhen: "hasSelection",
+        },
+        {
           id: "format-document-setup",
           label: "문서 설정",
           action: "noop",
@@ -615,8 +873,8 @@ export function menuModel(): Menu[] {
         {
           id: "tools-transpose",
           label: "조옮김",
-          action: "noop",
-          enabledWhen: "always",
+          action: "transposePart",
+          enabledWhen: "hasSelection",
         },
         {
           id: "tools-arrange",
@@ -753,8 +1011,32 @@ export function menuModel(): Menu[] {
         {
           id: "parts-new-part",
           label: "새 파트",
-          action: "noop",
+          action: "addPart",
           enabledWhen: "always",
+        },
+        {
+          id: "parts-remove-part",
+          label: "파트 삭제",
+          action: "removePart",
+          enabledWhen: "hasSelection",
+        },
+        {
+          id: "parts-move-part-up",
+          label: "파트 위로",
+          action: "movePartUp",
+          enabledWhen: "hasSelection",
+        },
+        {
+          id: "parts-move-part-down",
+          label: "파트 아래로",
+          action: "movePartDown",
+          enabledWhen: "hasSelection",
+        },
+        {
+          id: "parts-change-instrument",
+          label: "악기 변경",
+          action: "changeInstrument",
+          enabledWhen: "hasSelection",
         },
         {
           id: "parts-edit-part-staves",

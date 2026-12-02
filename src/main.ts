@@ -16,11 +16,64 @@ import {
   type AgentSession,
 } from "./agent.ts";
 import type {
+  AddArticulationCommand,
+  AddChordSymbolCommand,
+  AddEndingCommand,
+  AddGraceNoteCommand,
+  AddHairpinCommand,
+  AddLyricCommand,
+  AddPartCommand,
+  AddRehearsalMarkCommand,
+  AddRepeatCommand,
+  AddSlurCommand,
+  AddTextCommand,
+  AddTieCommand,
+  ChangeInstrumentCommand,
   EditorCommandEnvelope,
+  MergeMeasuresCommand,
+  PublicCommand,
+  RemoveArticulationCommand,
+  RemoveBarlineCommand,
+  RemoveChordSymbolCommand,
+  RemoveEndingCommand,
+  RemoveGraceNoteCommand,
+  RemoveHairpinCommand,
+  RemoveLyricCommand,
+  RemoveNoteheadCommand,
+  RemovePartCommand,
+  RemoveRehearsalMarkCommand,
+  RemoveRepeatCommand,
+  RemoveSlurCommand,
+  RemoveTextCommand,
+  RemoveTieCommand,
+  RemoveTremoloCommand,
+  RenumberMeasuresCommand,
+  ReorderPartCommand,
   SetAccidentalCommand,
+  SetBarlineCommand,
+  SetClefCommand,
+  SetComposerCommand,
+  SetKeySignatureCommand,
+  SetMovementTitleCommand,
+  SetNoteheadCommand,
+  SetPickupCommand,
   SetPitchCommand,
+  SetScoreTitleCommand,
+  SetTimeSignatureCommand,
+  SetTremoloCommand,
+  SplitMeasureCommand,
+  SwapVoicesCommand,
   Transaction,
+  TransposePartCommand,
 } from "./commands.ts";
+import {
+  listLineEventIds,
+  resolveLineEvent,
+} from "./line-commands.ts";
+import {
+  effectiveAttributes,
+  type BarStyle,
+} from "./notation-commands.ts";
 import {
   applyKeypadAction,
   buildStatusSegments,
@@ -96,6 +149,61 @@ import {
   type KeyboardPanelHandle,
 } from "./keyboard-panel.ts";
 import { themeCssVariables } from "./theme.ts";
+import { buildNewScoreXml, type ScoreSetup } from "./score-setup.ts";
+import {
+  createScoreSetupDialog,
+  type ScoreSetupDialogHandle,
+} from "./dialogs/score-setup-dialog.ts";
+import {
+  createInstrumentsDialog,
+  type InstrumentsDialogHandle,
+} from "./dialogs/instruments-dialog.ts";
+import {
+  createNotationDialog,
+  type NotationDialogHandle,
+  type NotationDialogMode,
+  type NotationDialogResult,
+} from "./dialogs/notation-dialog.ts";
+import {
+  createNoteDialog,
+  type NoteDialogHandle,
+  type NoteDialogMode,
+  type NoteDialogResult,
+} from "./dialogs/note-dialog.ts";
+import {
+  createLineDialog,
+  type LineDialogHandle,
+  type LineDialogMode,
+  type LineDialogResult,
+} from "./dialogs/line-dialog.ts";
+import {
+  createArticulationDialog,
+  type ArticulationDialogHandle,
+  type ArticulationDialogMode,
+  type ArticulationDialogResult,
+} from "./dialogs/articulation-dialog.ts";
+import {
+  createTextDialog,
+  type TextDialogHandle,
+  type TextDialogMode,
+  type TextDialogResult,
+} from "./dialogs/text-dialog.ts";
+import {
+  createScoreInfoDialog,
+  type ScoreInfoDialogHandle,
+  type ScoreInfoDialogMode,
+  type ScoreInfoDialogResult,
+} from "./dialogs/score-info-dialog.ts";
+import {
+  buildPrintHtml,
+  buildStandaloneSvg,
+  exportFileName,
+} from "./print-export.ts";
+import {
+  INSTRUMENT_CATALOG,
+  findInstrument,
+} from "./instrument-catalog.ts";
+import type { SetupPart } from "./score-setup.ts";
 import type { MenuAction } from "./menu-model.ts";
 import {
   createDefaultLayoutState,
@@ -1552,7 +1660,7 @@ function dispatchShellAction(action: RibbonAction): void {
       void applyZoom(-1);
       return;
     case "printPdf":
-      window.print();
+      handlePrint();
       return;
     case "switchScore":
       void switchScore();
@@ -1964,6 +2072,28 @@ let menuBarHandle: MenuBarHandle | null = null;
 let pillToolbarHandle: PillToolbarHandle | null = null;
 let sideSheetHandle: SideSheetHandle | null = null;
 let statusBarHandle: StatusBarHandle | null = null;
+let scoreSetupDialogHandle: ScoreSetupDialogHandle | null = null;
+let instrumentsDialogHandle: InstrumentsDialogHandle | null = null;
+let instrumentsDialogMode: "add" | "change" = "add";
+let changeInstrumentPartId: string | null = null;
+let notationDialogHandle: NotationDialogHandle | null = null;
+let notationDialogTarget: { partId: string; measureNumber: string } | null =
+  null;
+let noteDialogHandle: NoteDialogHandle | null = null;
+let noteDialogTarget: { partId: string; measureNumber: string } | null = null;
+let noteDialogEventId: string | null = null;
+let lineDialogHandle: LineDialogHandle | null = null;
+let lineDialogTarget: { partId: string; measureNumber: string } | null = null;
+let lineDialogRange: { startEventId: string; endEventId: string } | null =
+  null;
+let articulationDialogHandle: ArticulationDialogHandle | null = null;
+let articulationDialogEventId: string | null = null;
+let textDialogHandle: TextDialogHandle | null = null;
+let textDialogEventId: string | null = null;
+let textDialogMeasure: { partId: string; measureNumber: string } | null = null;
+let scoreInfoDialogHandle: ScoreInfoDialogHandle | null = null;
+let scoreInfoDialogMeasure: { partId: string; measureNumber: string } | null =
+  null;
 let panelToggles: Record<string, boolean> = {};
 
 const STATUS_LABELS: Record<string, string> = {
@@ -2082,7 +2212,10 @@ function dispatchMenuAction(action: MenuAction): void {
       void handleExportPng();
       return;
     case "exportPdf":
-      window.print();
+      handlePrint();
+      return;
+    case "exportSvg":
+      handleExportSvg();
       return;
     case "exportMusicXml":
       void handleFileSaveAs();
@@ -2123,10 +2256,137 @@ function dispatchMenuAction(action: MenuAction): void {
       saveWorkspaceLayout();
       return;
     }
-    case "noop":
-    case "exportSvg":
-    case "exportAudio":
+    case "addPart":
+      openAddPartDialog();
+      return;
+    case "removePart":
+      void removeSelectedPart();
+      return;
+    case "movePartUp":
+      void moveSelectedPart(-1);
+      return;
+    case "movePartDown":
+      void moveSelectedPart(1);
+      return;
+    case "changeInstrument":
+      openChangeInstrumentDialog();
+      return;
+    case "splitMeasure":
+      void splitSelectedMeasure();
+      return;
+    case "mergeMeasures":
+      void mergeSelectedMeasure();
+      return;
+    case "togglePickup":
+      void togglePickup();
+      return;
+    case "setClef":
+      openNotationDialog("clef");
+      return;
+    case "setKeySignature":
+      openNotationDialog("key");
+      return;
+    case "setTimeSignature":
+      openNotationDialog("time");
+      return;
+    case "setBarline":
+      openNotationDialog("barline");
+      return;
+    case "addTie":
+      void applyTieToSelection("add");
+      return;
+    case "removeTie":
+      void applyTieToSelection("remove");
+      return;
+    case "addGraceNote":
+      openNoteDialog("grace");
+      return;
+    case "removeGraceNote":
+      void applyRemoveGraceNoteToSelection();
+      return;
+    case "swapVoices":
+      openNoteDialog("swap-voices");
+      return;
+    case "transposePart":
+      openNoteDialog("transpose");
+      return;
+    case "addSlur":
+      void applySlurToSelection("add");
+      return;
+    case "removeSlur":
+      void applySlurToSelection("remove");
+      return;
+    case "addHairpin":
+      openLineDialog("hairpin");
+      return;
+    case "removeHairpin":
+      void applyRemoveHairpinToSelection();
+      return;
+    case "addEnding":
+      openLineDialog("ending");
+      return;
+    case "removeEnding":
+      void applyRemoveEndingToSelection();
+      return;
+    case "addRepeat":
+      openLineDialog("repeat");
+      return;
+    case "removeRepeat":
+      openLineDialog("repeat");
+      return;
+    case "addArticulation":
+      openArticulationDialog("articulation");
+      return;
+    case "removeArticulation":
+      openArticulationDialog("articulation");
+      return;
+    case "setTremolo":
+      openArticulationDialog("tremolo");
+      return;
+    case "removeTremolo":
+      openArticulationDialog("tremolo");
+      return;
+    case "setNotehead":
+      openArticulationDialog("notehead");
+      return;
+    case "removeNotehead":
+      openArticulationDialog("notehead");
+      return;
+    case "addLyric":
+      openTextDialog("lyric");
+      return;
+    case "removeLyric":
+      openTextDialog("lyric");
+      return;
+    case "addChordSymbol":
+      openTextDialog("chord");
+      return;
+    case "removeChordSymbol":
+      openTextDialog("chord");
+      return;
+    case "addRehearsalMark":
+      openTextDialog("rehearsal");
+      return;
+    case "removeRehearsalMark":
+      openTextDialog("rehearsal");
+      return;
+    case "addText":
+      openTextDialog("text");
+      return;
+    case "removeText":
+      openTextDialog("text");
+      return;
     case "scoreInfo":
+      openScoreInfoDialog("score-info");
+      return;
+    case "setMeasureNumber":
+      openScoreInfoDialog("measure-number");
+      return;
+    case "renumberMeasures":
+      openScoreInfoDialog("measure-number");
+      return;
+    case "noop":
+    case "exportAudio":
     case "versionHistory":
     case "commandSearch":
     case "keyboardShortcuts":
@@ -2274,6 +2534,1141 @@ function selectedMeasureNumber(): string | null {
     return session.findItem(selection.target)?.idParts.measureNumber ?? null;
   }
   return null;
+}
+
+function selectedPartId(): string | null {
+  const selection = currentSelection;
+  if (!selection) return null;
+  if (selection.type === "measure" || selection.type === "range") {
+    return selection.partId;
+  }
+  if (
+    selection.type === "note" ||
+    selection.type === "chord" ||
+    selection.type === "rest"
+  ) {
+    return session.findItem(selection.target)?.idParts.partId ?? null;
+  }
+  return null;
+}
+
+/** divisions/fifths/beats/beatType of the score, read from part 1 measure 1 attributes. */
+function currentScoreAttributes(): {
+  divisions: number;
+  fifths: number;
+  beats: number;
+  beatType: number;
+} {
+  const fallback = { divisions: 24, fifths: 0, beats: 4, beatType: 4 };
+  const first = session.score.parts[0]?.measures[0];
+  if (!first) return fallback;
+  const raw = first.items.find((item) => item.kind === "raw");
+  if (!raw || raw.kind !== "raw") return fallback;
+  const read = (tag: string): number | undefined => {
+    const match = raw.xml.match(new RegExp(`<${tag}>(-?\\d+)</${tag}>`));
+    if (!match) return undefined;
+    const value = Number(match[1]);
+    return Number.isInteger(value) ? value : undefined;
+  };
+  return {
+    divisions: read("divisions") ?? fallback.divisions,
+    fifths: read("fifths") ?? fallback.fifths,
+    beats: read("beats") ?? fallback.beats,
+    beatType: read("beat-type") ?? fallback.beatType,
+  };
+}
+
+function fullMeasureDuration(): number {
+  const attrs = currentScoreAttributes();
+  return attrs.divisions * attrs.beats * (4 / attrs.beatType);
+}
+
+async function applyEditorCommand(
+  command: PublicCommand,
+  label: string,
+): Promise<void> {
+  const envelope: EditorCommandEnvelope = {
+    id: `structure:${command.type}:${session.revision}`,
+    baseRevision: session.revision,
+    command,
+  };
+  const result = session.applyCommand(envelope);
+  if (!result.ok) {
+    log(`${label} 실패 [${result.error.code}]: ${result.error.message}`);
+    return;
+  }
+  try {
+    await renderSession(label);
+  } catch (error) {
+    log(`${label} 후 렌더 오류: ${error}`);
+  }
+}
+
+function openAddPartDialog(): void {
+  if (!instrumentsDialogHandle) {
+    log("악기 대화상자를 열 수 없습니다.");
+    return;
+  }
+  instrumentsDialogMode = "add";
+  instrumentsDialogHandle.open([]);
+}
+
+async function addPartsFromDialog(parts: SetupPart[]): Promise<void> {
+  const attrs = currentScoreAttributes();
+  const measures = session.score.parts[0]?.measures.length ?? 4;
+  for (const part of parts) {
+    const command: AddPartCommand = {
+      type: "AddPart",
+      target: { type: "score" },
+      parameters: {
+        instrumentId: part.instrumentId,
+        partName: part.partNameKo,
+        measures,
+        restDuration: fullMeasureDuration(),
+        divisions: attrs.divisions,
+        fifths: attrs.fifths,
+        beats: attrs.beats,
+        beatType: attrs.beatType,
+      },
+      preconditions: {},
+      metadata: { source: "user", label: "Add part" },
+    };
+    await applyEditorCommand(command, "악기 추가");
+  }
+  osmdHost.focus();
+}
+
+function openChangeInstrumentDialog(): void {
+  const partId = selectedPartId() ?? session.score.parts[0]?.id;
+  if (!partId) {
+    log("악보에 파트가 없습니다.");
+    return;
+  }
+  const part = session.score.parts.find(
+    (candidate) => candidate.id === partId,
+  );
+  if (!part) {
+    log("선택한 파트를 찾을 수 없습니다.");
+    return;
+  }
+  if (!instrumentsDialogHandle) {
+    log("악기 대화상자를 열 수 없습니다.");
+    return;
+  }
+  const entry =
+    INSTRUMENT_CATALOG.find((candidate) => candidate.nameKo === part.name) ??
+    findInstrument("flute");
+  instrumentsDialogMode = "change";
+  changeInstrumentPartId = part.id;
+  instrumentsDialogHandle.open([
+    {
+      instrumentId: entry?.id ?? "flute",
+      partNameKo: part.name,
+    },
+  ]);
+}
+
+async function removeSelectedPart(): Promise<void> {
+  const partId = selectedPartId() ?? session.score.parts[0]?.id;
+  if (!partId) {
+    log("악보에 파트가 없습니다.");
+    return;
+  }
+  if (session.score.parts.length <= 1) {
+    log("마지막 파트는 삭제할 수 없습니다.");
+    return;
+  }
+  const command: RemovePartCommand = {
+    type: "RemovePart",
+    target: { type: "part", partId },
+    parameters: { partId },
+    preconditions: {},
+    metadata: { source: "user", label: "Remove part" },
+  };
+  await applyEditorCommand(command, "파트 삭제");
+}
+
+async function moveSelectedPart(delta: 1 | -1): Promise<void> {
+  const partId = selectedPartId() ?? session.score.parts[0]?.id;
+  if (!partId) {
+    log("악보에 파트가 없습니다.");
+    return;
+  }
+  const index = session.score.parts.findIndex(
+    (part) => part.id === partId,
+  );
+  const toIndex = index + delta;
+  if (index < 0 || toIndex < 0 || toIndex >= session.score.parts.length) {
+    log("더 이상 옮길 수 없습니다.");
+    return;
+  }
+  const command: ReorderPartCommand = {
+    type: "ReorderPart",
+    target: { type: "part", partId },
+    parameters: { partId, toIndex },
+    preconditions: {},
+    metadata: { source: "user", label: "Move part" },
+  };
+  await applyEditorCommand(command, "파트 순서 변경");
+}
+
+function splitOnset(): number | null {
+  const partId = selectedPartId();
+  const measureNumber = selectedMeasureNumber();
+  if (!partId || !measureNumber) return null;
+  if (
+    inputState &&
+    inputState.caret.partId === partId &&
+    inputState.caret.measureNumber === measureNumber
+  ) {
+    return inputState.caret.onset;
+  }
+  if (
+    currentSelection &&
+    (currentSelection.type === "note" ||
+      currentSelection.type === "chord" ||
+      currentSelection.type === "rest")
+  ) {
+    return (
+      session.findItem(currentSelection.target)?.idParts.onset ?? null
+    );
+  }
+  return null;
+}
+
+async function splitSelectedMeasure(): Promise<void> {
+  const partId = selectedPartId();
+  const measureNumber = selectedMeasureNumber();
+  if (!partId || !measureNumber) {
+    log("마디를 먼저 선택하세요.");
+    return;
+  }
+  const onset = splitOnset();
+  if (onset === null) {
+    log("나눌 위치를 정하세요. 음표를 고르거나 화살표 키로 캐럿을 옮기세요.");
+    return;
+  }
+  const command: SplitMeasureCommand = {
+    type: "SplitMeasure",
+    target: { type: "measure", partId, measureNumber },
+    parameters: { partId, measureNumber, atOnset: onset },
+    preconditions: {},
+    metadata: { source: "user", label: "Split measure" },
+  };
+  await applyEditorCommand(command, "마디 나누기");
+}
+
+async function mergeSelectedMeasure(): Promise<void> {
+  const partId = selectedPartId();
+  const measureNumber = selectedMeasureNumber();
+  if (!partId || !measureNumber) {
+    log("마디를 먼저 선택하세요.");
+    return;
+  }
+  const command: MergeMeasuresCommand = {
+    type: "MergeMeasures",
+    target: { type: "measure", partId, measureNumber },
+    parameters: { partId, measureNumber },
+    preconditions: {},
+    metadata: { source: "user", label: "Merge measures" },
+  };
+  await applyEditorCommand(command, "마디 합치기");
+}
+
+async function togglePickup(): Promise<void> {
+  const part = session.score.parts.find(
+    (candidate) => candidate.id === selectedPartId(),
+  );
+  if (!part || part.measures.length === 0) {
+    log("마디를 먼저 선택하세요.");
+    return;
+  }
+  const first = part.measures[0];
+  const command: SetPickupCommand = {
+    type: "SetPickup",
+    target: { type: "measure", partId: part.id, measureNumber: first.number },
+    parameters: {
+      partId: part.id,
+      measureNumber: first.number,
+      pickup: first.implicit !== true,
+    },
+    preconditions: {},
+    metadata: { source: "user", label: "Toggle pickup" },
+  };
+  await applyEditorCommand(command, "못갖춘마디 변경");
+}
+
+/** Current right barline style of a measure, or null when there is none. */
+function currentRightBarStyle(
+  partId: string,
+  measureNumber: string,
+): BarStyle | null {
+  const part = session.score.parts.find(
+    (candidate) => candidate.id === partId,
+  );
+  const measure = part?.measures.find(
+    (candidate) => candidate.number === measureNumber,
+  );
+  if (!measure) return null;
+  for (const item of measure.items) {
+    if (item.kind !== "raw") continue;
+    const match = item.xml.match(
+      /<barline location="right"><bar-style>([^<]+)<\/bar-style>/,
+    );
+    if (match) return match[1] as BarStyle;
+  }
+  return null;
+}
+
+function selectedEventId(): string | null {
+  const selection = currentSelection;
+  if (!selection) return null;
+  if (
+    selection.type === "note" ||
+    selection.type === "chord" ||
+    selection.type === "rest"
+  ) {
+    return selection.target;
+  }
+  return null;
+}
+
+async function applyTieToSelection(kind: "add" | "remove"): Promise<void> {
+  const eventId = selectedEventId();
+  if (!eventId) {
+    log("음표를 먼저 선택하세요.");
+    return;
+  }
+  if (kind === "add") {
+    const command: AddTieCommand = {
+      type: "AddTie",
+      target: { type: "event", eventId },
+      parameters: { eventId },
+      preconditions: {},
+      metadata: { source: "user", label: "Add tie" },
+    };
+    await applyEditorCommand(command, "이음표 추가");
+    return;
+  }
+  const command: RemoveTieCommand = {
+    type: "RemoveTie",
+    target: { type: "event", eventId },
+    parameters: { eventId },
+    preconditions: {},
+    metadata: { source: "user", label: "Remove tie" },
+  };
+  await applyEditorCommand(command, "이음표 제거");
+}
+
+async function applyRemoveGraceNoteToSelection(): Promise<void> {
+  const eventId = selectedEventId();
+  if (!eventId) {
+    log("꾸밈음을 먼저 선택하세요.");
+    return;
+  }
+  const command: RemoveGraceNoteCommand = {
+    type: "RemoveGraceNote",
+    target: { type: "event", eventId },
+    parameters: { eventId },
+    preconditions: {},
+    metadata: { source: "user", label: "Remove grace note" },
+  };
+  await applyEditorCommand(command, "꾸밈음 제거");
+}
+
+function openNoteDialog(mode: NoteDialogMode): void {
+  if (!noteDialogHandle) {
+    log("음표 대화상자를 열 수 없습니다.");
+    return;
+  }
+  const partId = selectedPartId();
+  const measureNumber = selectedMeasureNumber();
+  if (!partId || !measureNumber) {
+    log("마디를 먼저 선택하세요.");
+    return;
+  }
+  if (mode === "grace") {
+    const eventId = selectedEventId();
+    if (!eventId) {
+      log("음표를 먼저 선택하세요.");
+      return;
+    }
+    noteDialogEventId = eventId;
+  } else {
+    noteDialogEventId = null;
+  }
+  noteDialogTarget = { partId, measureNumber };
+  noteDialogHandle.open(mode, { fifths: currentScoreAttributes().fifths });
+}
+
+async function applyNoteDialogResult(
+  result: NoteDialogResult,
+): Promise<void> {
+  if (result.mode === "grace") {
+    const eventId = noteDialogEventId;
+    if (!eventId) {
+      log("꾸밈음 대화상자의 대상 음표가 없습니다.");
+      return;
+    }
+    const command: AddGraceNoteCommand = {
+      type: "AddGraceNote",
+      target: { type: "event", eventId },
+      parameters: {
+        eventId,
+        step: result.step,
+        alter: result.alter,
+        octave: result.octave,
+        type: result.type,
+      },
+      preconditions: {},
+      metadata: { source: "user", label: "Add grace note" },
+    };
+    await applyEditorCommand(command, "꾸밈음 추가");
+    return;
+  }
+  const target = noteDialogTarget;
+  if (!target) {
+    log("음표 대화상자의 대상 마디가 없습니다.");
+    return;
+  }
+  if (result.mode === "swap-voices") {
+    const command: SwapVoicesCommand = {
+      type: "SwapVoices",
+      target: { type: "measure", partId: target.partId, measureNumber: target.measureNumber },
+      parameters: {
+        partId: target.partId,
+        measureNumber: target.measureNumber,
+        voiceA: result.voiceA,
+        voiceB: result.voiceB,
+      },
+      preconditions: {},
+      metadata: { source: "user", label: "Swap voices" },
+    };
+    await applyEditorCommand(command, "보이스 바꾸기");
+    return;
+  }
+  const command: TransposePartCommand = {
+    type: "TransposePart",
+    target: { type: "part", partId: target.partId },
+    parameters: {
+      partId: target.partId,
+      semitones: result.semitones,
+      fifths: result.fifths,
+    },
+    preconditions: {},
+    metadata: { source: "user", label: "Transpose part" },
+  };
+  await applyEditorCommand(command, "조옮김");
+}
+
+/**
+ * Resolves the current range or measure selection to the first and last
+ * pitched notes in it (same staff and voice), for slurs and hairpins.
+ * A drag selection carries staff and voice; a measure selection uses
+ * staff 1, voice 1. Returns null when fewer than two notes qualify.
+ */
+function rangeNoteEventIds(): {
+  startEventId: string;
+  endEventId: string;
+} | null {
+  const selection = currentSelection;
+  if (!selection) return null;
+  let partId: string;
+  let startMeasureNumber: string;
+  let endMeasureNumber: string;
+  let staff: number;
+  let voice: number;
+  if (selection.type === "range") {
+    partId = selection.partId;
+    startMeasureNumber = selection.startMeasureNumber;
+    endMeasureNumber = selection.endMeasureNumber;
+    staff = selection.staff;
+    voice = selection.voice;
+  } else if (selection.type === "measure") {
+    partId = selection.partId;
+    startMeasureNumber = selection.measureNumber;
+    endMeasureNumber = selection.measureNumber;
+    staff = 1;
+    voice = 1;
+  } else {
+    return null;
+  }
+  const partIndex = session.score.parts.findIndex(
+    (part) => part.id === partId,
+  );
+  if (partIndex < 0) return null;
+  const measures = session.score.parts[partIndex].measures;
+  const startIndex = measures.findIndex(
+    (measure) => measure.number === startMeasureNumber,
+  );
+  const endIndex = measures.findIndex(
+    (measure) => measure.number === endMeasureNumber,
+  );
+  if (startIndex < 0 || endIndex < 0) return null;
+  const firstIndex = Math.min(startIndex, endIndex);
+  const lastIndex = Math.max(startIndex, endIndex);
+  const candidates: string[] = [];
+  for (const eventId of listLineEventIds(session.score)) {
+    const resolved = resolveLineEvent(session.score, eventId);
+    if (!resolved) continue;
+    if (resolved.partIndex !== partIndex) continue;
+    if (
+      resolved.measureIndex < firstIndex ||
+      resolved.measureIndex > lastIndex
+    ) {
+      continue;
+    }
+    const item = resolved.item;
+    if (
+      item.rest ||
+      item.grace ||
+      item.step === undefined ||
+      item.staff !== staff ||
+      item.voice !== voice
+    ) {
+      continue;
+    }
+    candidates.push(eventId);
+  }
+  if (candidates.length < 2) return null;
+  return {
+    startEventId: candidates[0],
+    endEventId: candidates[candidates.length - 1],
+  };
+}
+
+async function applySlurToSelection(kind: "add" | "remove"): Promise<void> {
+  const range = rangeNoteEventIds();
+  if (!range) {
+    log("슬러는 구간을 드래그로 선택한 뒤에 쓸 수 있습니다.");
+    return;
+  }
+  if (kind === "add") {
+    const command: AddSlurCommand = {
+      type: "AddSlur",
+      target: { type: "event", eventId: range.startEventId },
+      parameters: {
+        startEventId: range.startEventId,
+        endEventId: range.endEventId,
+      },
+      preconditions: {},
+      metadata: { source: "user", label: "Add slur" },
+    };
+    await applyEditorCommand(command, "슬러 추가");
+    return;
+  }
+  const command: RemoveSlurCommand = {
+    type: "RemoveSlur",
+    target: { type: "event", eventId: range.startEventId },
+    parameters: {
+      startEventId: range.startEventId,
+      endEventId: range.endEventId,
+    },
+    preconditions: {},
+    metadata: { source: "user", label: "Remove slur" },
+  };
+  await applyEditorCommand(command, "슬러 제거");
+}
+
+async function applyRemoveHairpinToSelection(): Promise<void> {
+  const range = rangeNoteEventIds();
+  if (!range) {
+    log("헤어핀은 구간을 드래그로 선택한 뒤에 쓸 수 있습니다.");
+    return;
+  }
+  const command: RemoveHairpinCommand = {
+    type: "RemoveHairpin",
+    target: { type: "event", eventId: range.startEventId },
+    parameters: {
+      startEventId: range.startEventId,
+      endEventId: range.endEventId,
+    },
+    preconditions: {},
+    metadata: { source: "user", label: "Remove hairpin" },
+  };
+  await applyEditorCommand(command, "헤어핀 제거");
+}
+
+async function applyRemoveEndingToSelection(): Promise<void> {
+  const partId = selectedPartId();
+  const measureNumber = selectedMeasureNumber();
+  if (!partId || !measureNumber) {
+    log("마디를 먼저 선택하세요.");
+    return;
+  }
+  const command: RemoveEndingCommand = {
+    type: "RemoveEnding",
+    target: { type: "measure", partId, measureNumber },
+    parameters: { partId, measureNumber },
+    preconditions: {},
+    metadata: { source: "user", label: "Remove ending" },
+  };
+  await applyEditorCommand(command, "반복 엔딩 제거");
+}
+
+function openLineDialog(mode: LineDialogMode): void {
+  if (!lineDialogHandle) {
+    log("선 대화상자를 열 수 없습니다.");
+    return;
+  }
+  if (mode === "hairpin") {
+    const range = rangeNoteEventIds();
+    if (!range) {
+      log("헤어핀은 구간을 드래그로 선택한 뒤에 쓸 수 있습니다.");
+      return;
+    }
+    lineDialogRange = range;
+    lineDialogTarget = null;
+  } else {
+    const partId = selectedPartId();
+    const measureNumber = selectedMeasureNumber();
+    if (!partId || !measureNumber) {
+      log("마디를 먼저 선택하세요.");
+      return;
+    }
+    lineDialogTarget = { partId, measureNumber };
+    lineDialogRange = null;
+  }
+  lineDialogHandle.open(mode);
+}
+
+async function applyLineDialogResult(
+  result: LineDialogResult,
+): Promise<void> {
+  if (result.mode === "hairpin") {
+    const range = lineDialogRange;
+    if (!range) {
+      log("헤어핀 대화상자의 대상 구간이 없습니다.");
+      return;
+    }
+    const command: AddHairpinCommand = {
+      type: "AddHairpin",
+      target: { type: "event", eventId: range.startEventId },
+      parameters: {
+        startEventId: range.startEventId,
+        endEventId: range.endEventId,
+        kind: result.kind,
+      },
+      preconditions: {},
+      metadata: { source: "user", label: "Add hairpin" },
+    };
+    await applyEditorCommand(command, "헤어핀 추가");
+    return;
+  }
+  const target = lineDialogTarget;
+  if (!target) {
+    log("선 대화상자의 대상 마디가 없습니다.");
+    return;
+  }
+  if (result.mode === "ending") {
+    const command: AddEndingCommand = {
+      type: "AddEnding",
+      target: {
+        type: "measure",
+        partId: target.partId,
+        measureNumber: target.measureNumber,
+      },
+      parameters: {
+        partId: target.partId,
+        measureNumber: target.measureNumber,
+        number: result.number,
+        type: result.type,
+      },
+      preconditions: {},
+      metadata: { source: "user", label: "Add ending" },
+    };
+    await applyEditorCommand(command, "반복 엔딩 추가");
+    return;
+  }
+  if (result.mode === "repeat") {
+    const command: AddRepeatCommand = {
+      type: "AddRepeat",
+      target: {
+        type: "measure",
+        partId: target.partId,
+        measureNumber: target.measureNumber,
+      },
+      parameters: {
+        partId: target.partId,
+        measureNumber: target.measureNumber,
+        location: result.location,
+        direction: result.direction,
+        times: result.times,
+      },
+      preconditions: {},
+      metadata: { source: "user", label: "Add repeat" },
+    };
+    await applyEditorCommand(command, "반복 마디선 추가");
+    return;
+  }
+  const command: RemoveRepeatCommand = {
+    type: "RemoveRepeat",
+    target: {
+      type: "measure",
+      partId: target.partId,
+      measureNumber: target.measureNumber,
+    },
+    parameters: {
+      partId: target.partId,
+      measureNumber: target.measureNumber,
+      location: result.location,
+    },
+    preconditions: {},
+    metadata: { source: "user", label: "Remove repeat" },
+  };
+  await applyEditorCommand(command, "반복 마디선 제거");
+}
+
+function openArticulationDialog(mode: ArticulationDialogMode): void {
+  if (!articulationDialogHandle) {
+    log("아티큘레이션 대화상자를 열 수 없습니다.");
+    return;
+  }
+  const eventId = selectedEventId();
+  if (!eventId) {
+    log("음표를 먼저 선택하세요.");
+    return;
+  }
+  articulationDialogEventId = eventId;
+  articulationDialogHandle.open(mode);
+}
+
+async function applyArticulationDialogResult(
+  result: ArticulationDialogResult,
+): Promise<void> {
+  const eventId = articulationDialogEventId;
+  if (!eventId) {
+    log("아티큘레이션 대화상자의 대상 음표가 없습니다.");
+    return;
+  }
+  const target = { type: "event" as const, eventId };
+  if (result.mode === "articulation") {
+    const command: AddArticulationCommand = {
+      type: "AddArticulation",
+      target,
+      parameters: { eventId, kind: result.kind },
+      preconditions: {},
+      metadata: { source: "user", label: "Add articulation" },
+    };
+    await applyEditorCommand(command, "아티큘레이션 추가");
+    return;
+  }
+  if (result.mode === "articulation-remove") {
+    const command: RemoveArticulationCommand = {
+      type: "RemoveArticulation",
+      target,
+      parameters: { eventId, kind: result.kind },
+      preconditions: {},
+      metadata: { source: "user", label: "Remove articulation" },
+    };
+    await applyEditorCommand(command, "아티큘레이션 제거");
+    return;
+  }
+  if (result.mode === "tremolo") {
+    const command: SetTremoloCommand = {
+      type: "SetTremolo",
+      target,
+      parameters: { eventId, marks: result.marks },
+      preconditions: {},
+      metadata: { source: "user", label: "Set tremolo" },
+    };
+    await applyEditorCommand(command, "트레몰로 추가");
+    return;
+  }
+  if (result.mode === "tremolo-remove") {
+    const command: RemoveTremoloCommand = {
+      type: "RemoveTremolo",
+      target,
+      parameters: { eventId },
+      preconditions: {},
+      metadata: { source: "user", label: "Remove tremolo" },
+    };
+    await applyEditorCommand(command, "트레몰로 제거");
+    return;
+  }
+  if (result.mode === "notehead") {
+    const command: SetNoteheadCommand = {
+      type: "SetNotehead",
+      target,
+      parameters: { eventId, notehead: result.notehead },
+      preconditions: {},
+      metadata: { source: "user", label: "Set notehead" },
+    };
+    await applyEditorCommand(command, "음표머리 변경");
+    return;
+  }
+  const command: RemoveNoteheadCommand = {
+    type: "RemoveNotehead",
+    target,
+    parameters: { eventId },
+    preconditions: {},
+    metadata: { source: "user", label: "Remove notehead" },
+  };
+  await applyEditorCommand(command, "음표머리 제거");
+}
+
+function openTextDialog(mode: TextDialogMode): void {
+  if (!textDialogHandle) {
+    log("텍스트 대화상자를 열 수 없습니다.");
+    return;
+  }
+  if (mode === "lyric" || mode === "chord") {
+    const eventId = selectedEventId();
+    if (!eventId) {
+      log("음표를 먼저 선택하세요.");
+      return;
+    }
+    textDialogEventId = eventId;
+    textDialogMeasure = null;
+  } else {
+    const partId = selectedPartId();
+    const measureNumber = selectedMeasureNumber();
+    if (!partId || !measureNumber) {
+      log("마디를 먼저 선택하세요.");
+      return;
+    }
+    textDialogMeasure = { partId, measureNumber };
+    textDialogEventId = null;
+  }
+  textDialogHandle.open(mode);
+}
+
+async function applyTextDialogResult(
+  result: TextDialogResult,
+): Promise<void> {
+  if (result.mode === "lyric" || result.mode === "lyric-remove") {
+    const eventId = textDialogEventId;
+    if (!eventId) {
+      log("가사 대화상자의 대상 음표가 없습니다.");
+      return;
+    }
+    const target = { type: "event" as const, eventId };
+    if (result.mode === "lyric") {
+      const command: AddLyricCommand = {
+        type: "AddLyric",
+        target,
+        parameters: {
+          eventId,
+          text: result.text,
+          syllabic: result.syllabic,
+          number: result.number,
+        },
+        preconditions: {},
+        metadata: { source: "user", label: "Add lyric" },
+      };
+      await applyEditorCommand(command, "가사 추가");
+      return;
+    }
+    const command: RemoveLyricCommand = {
+      type: "RemoveLyric",
+      target,
+      parameters: { eventId, number: result.number },
+      preconditions: {},
+      metadata: { source: "user", label: "Remove lyric" },
+    };
+    await applyEditorCommand(command, "가사 제거");
+    return;
+  }
+  if (result.mode === "chord" || result.mode === "chord-remove") {
+    const eventId = textDialogEventId;
+    if (!eventId) {
+      log("코드 기호 대화상자의 대상 음표가 없습니다.");
+      return;
+    }
+    const target = { type: "event" as const, eventId };
+    if (result.mode === "chord") {
+      const command: AddChordSymbolCommand = {
+        type: "AddChordSymbol",
+        target,
+        parameters: {
+          eventId,
+          rootStep: result.rootStep,
+          rootAlter: result.rootAlter,
+          kind: result.kind,
+          kindText: result.kindText,
+          bassStep: result.bassStep,
+          bassAlter: result.bassAlter,
+        },
+        preconditions: {},
+        metadata: { source: "user", label: "Add chord symbol" },
+      };
+      await applyEditorCommand(command, "코드 기호 추가");
+      return;
+    }
+    const command: RemoveChordSymbolCommand = {
+      type: "RemoveChordSymbol",
+      target,
+      parameters: { eventId },
+      preconditions: {},
+      metadata: { source: "user", label: "Remove chord symbol" },
+    };
+    await applyEditorCommand(command, "코드 기호 제거");
+    return;
+  }
+  const measure = textDialogMeasure;
+  if (!measure) {
+    log("텍스트 대화상자의 대상 마디가 없습니다.");
+    return;
+  }
+  const target = { type: "measure" as const, ...measure };
+  if (result.mode === "rehearsal") {
+    const command: AddRehearsalMarkCommand = {
+      type: "AddRehearsalMark",
+      target,
+      parameters: { ...measure, text: result.text },
+      preconditions: {},
+      metadata: { source: "user", label: "Add rehearsal mark" },
+    };
+    await applyEditorCommand(command, "리허설 마크 추가");
+    return;
+  }
+  if (result.mode === "rehearsal-remove") {
+    const command: RemoveRehearsalMarkCommand = {
+      type: "RemoveRehearsalMark",
+      target,
+      parameters: { ...measure },
+      preconditions: {},
+      metadata: { source: "user", label: "Remove rehearsal mark" },
+    };
+    await applyEditorCommand(command, "리허설 마크 제거");
+    return;
+  }
+  if (result.mode === "text") {
+    const command: AddTextCommand = {
+      type: "AddText",
+      target,
+      parameters: { ...measure, text: result.text, placement: result.placement },
+      preconditions: {},
+      metadata: { source: "user", label: "Add text" },
+    };
+    await applyEditorCommand(command, "텍스트 추가");
+    return;
+  }
+  const command: RemoveTextCommand = {
+    type: "RemoveText",
+    target,
+    parameters: { ...measure, text: result.text },
+    preconditions: {},
+    metadata: { source: "user", label: "Remove text" },
+  };
+  await applyEditorCommand(command, "텍스트 제거");
+}
+
+function openScoreInfoDialog(mode: ScoreInfoDialogMode): void {
+  if (!scoreInfoDialogHandle) {
+    log("악보 정보 대화상자를 열 수 없습니다.");
+    return;
+  }
+  if (mode === "score-info") {
+    scoreInfoDialogMeasure = null;
+    scoreInfoDialogHandle.open(mode, {
+      title: session.score.title,
+      movementTitle: session.score.movementTitle,
+      composer: session.score.composer,
+    });
+    return;
+  }
+  const partId = selectedPartId();
+  const measureNumber = selectedMeasureNumber();
+  if (!partId || !measureNumber) {
+    log("마디를 먼저 선택하세요.");
+    return;
+  }
+  scoreInfoDialogMeasure = { partId, measureNumber };
+  scoreInfoDialogHandle.open(mode);
+}
+
+async function applyScoreInfoDialogResult(
+  result: ScoreInfoDialogResult,
+): Promise<void> {
+  if (result.mode === "score-info") {
+    if (result.title !== session.score.title) {
+      const command: SetScoreTitleCommand = {
+        type: "SetScoreTitle",
+        target: { type: "score" },
+        parameters: { title: result.title },
+        preconditions: {},
+        metadata: { source: "user", label: "Set score title" },
+      };
+      await applyEditorCommand(command, "제목 변경");
+    }
+    if (result.movementTitle !== session.score.movementTitle) {
+      const command: SetMovementTitleCommand = {
+        type: "SetMovementTitle",
+        target: { type: "score" },
+        parameters: { movementTitle: result.movementTitle },
+        preconditions: {},
+        metadata: { source: "user", label: "Set movement title" },
+      };
+      await applyEditorCommand(command, "부제목 변경");
+    }
+    if (result.composer !== session.score.composer) {
+      const command: SetComposerCommand = {
+        type: "SetComposer",
+        target: { type: "score" },
+        parameters: { composer: result.composer },
+        preconditions: {},
+        metadata: { source: "user", label: "Set composer" },
+      };
+      await applyEditorCommand(command, "작곡가 변경");
+    }
+    return;
+  }
+  const measure = scoreInfoDialogMeasure;
+  if (!measure) {
+    log("마디 번호 대화상자의 대상 마디가 없습니다.");
+    return;
+  }
+  if (result.mode === "measure-number") {
+    // A single measure number cannot change on its own: the validator
+    // requires consecutive measure numbers, so changing one number alone
+    // would always be rejected. Renumber the whole part from the start
+    // that puts the selected measure on the requested number instead.
+    const part = session.score.parts.find((entry) => entry.id === measure.partId);
+    const index = part?.measures.findIndex(
+      (entry) => entry.number === measure.measureNumber,
+    ) ?? -1;
+    const requested = Number(result.newNumber);
+    if (!part || index < 0 || !Number.isInteger(requested)) {
+      log("마디 번호를 바꿀 수 없습니다.");
+      return;
+    }
+    const start = requested - index;
+    if (start < 0 || start > 1000) {
+      log("마디 번호는 선택한 마디보다 작을 수 없습니다.");
+      return;
+    }
+    const command: RenumberMeasuresCommand = {
+      type: "RenumberMeasures",
+      target: { type: "part", partId: measure.partId },
+      parameters: { partId: measure.partId, start },
+      preconditions: {},
+      metadata: { source: "user", label: "Renumber measures" },
+    };
+    await applyEditorCommand(command, "마디 번호 변경");
+    return;
+  }
+  const command: RenumberMeasuresCommand = {
+    type: "RenumberMeasures",
+    target: { type: "part", partId: measure.partId },
+    parameters: { partId: measure.partId, start: result.start },
+    preconditions: {},
+    metadata: { source: "user", label: "Renumber measures" },
+  };
+  await applyEditorCommand(command, "마디 다시 매기기");
+}
+
+function openNotationDialog(mode: NotationDialogMode): void {
+  if (!notationDialogHandle) {
+    log("기보 대화상자를 열 수 없습니다.");
+    return;
+  }
+  const partId = selectedPartId();
+  const measureNumber = selectedMeasureNumber();
+  if (!partId || !measureNumber) {
+    log("마디를 먼저 선택하세요.");
+    return;
+  }
+  const attrs = effectiveAttributes(session.score, partId, measureNumber);
+  if (!attrs) {
+    log("선택한 마디의 속성을 읽을 수 없습니다.");
+    return;
+  }
+  notationDialogTarget = { partId, measureNumber };
+  notationDialogHandle.open(mode, {
+    staves: attrs.staves,
+    clef: attrs.clefs[0] ?? { sign: "G", line: 2 },
+    fifths: attrs.fifths,
+    beats: attrs.beats,
+    beatType: attrs.beatType,
+    barStyle: currentRightBarStyle(partId, measureNumber),
+  });
+}
+
+async function applyNotationDialogResult(
+  result: NotationDialogResult,
+): Promise<void> {
+  const target = notationDialogTarget;
+  if (!target) {
+    log("기보 대화상자의 대상 마디가 없습니다.");
+    return;
+  }
+  if (result.mode === "clef") {
+    const command: SetClefCommand = {
+      type: "SetClef",
+      target: { type: "measure", partId: target.partId, measureNumber: target.measureNumber },
+      parameters: {
+        partId: target.partId,
+        measureNumber: target.measureNumber,
+        staff: result.staff,
+        sign: result.sign,
+        line: result.line,
+      },
+      preconditions: {},
+      metadata: { source: "user", label: "Set clef" },
+    };
+    await applyEditorCommand(command, "음자리표 변경");
+    return;
+  }
+  if (result.mode === "key") {
+    const command: SetKeySignatureCommand = {
+      type: "SetKeySignature",
+      target: { type: "measure", partId: target.partId, measureNumber: target.measureNumber },
+      parameters: {
+        partId: target.partId,
+        measureNumber: target.measureNumber,
+        fifths: result.fifths,
+      },
+      preconditions: {},
+      metadata: { source: "user", label: "Set key signature" },
+    };
+    await applyEditorCommand(command, "조표 변경");
+    return;
+  }
+  if (result.mode === "time") {
+    const command: SetTimeSignatureCommand = {
+      type: "SetTimeSignature",
+      target: { type: "measure", partId: target.partId, measureNumber: target.measureNumber },
+      parameters: {
+        partId: target.partId,
+        measureNumber: target.measureNumber,
+        beats: result.beats,
+        beatType: result.beatType,
+      },
+      preconditions: {},
+      metadata: { source: "user", label: "Set time signature" },
+    };
+    await applyEditorCommand(command, "박자표 변경");
+    return;
+  }
+  if (result.mode === "barline") {
+    const command: SetBarlineCommand = {
+      type: "SetBarline",
+      target: { type: "measure", partId: target.partId, measureNumber: target.measureNumber },
+      parameters: {
+        partId: target.partId,
+        measureNumber: target.measureNumber,
+        location: result.location,
+        barStyle: result.barStyle,
+      },
+      preconditions: {},
+      metadata: { source: "user", label: "Set barline" },
+    };
+    await applyEditorCommand(command, "마디선 변경");
+    return;
+  }
+  const command: RemoveBarlineCommand = {
+    type: "RemoveBarline",
+    target: { type: "measure", partId: target.partId, measureNumber: target.measureNumber },
+    parameters: {
+      partId: target.partId,
+      measureNumber: target.measureNumber,
+      location: result.location,
+    },
+    preconditions: {},
+    metadata: { source: "user", label: "Remove barline" },
+  };
+  await applyEditorCommand(command, "마디선 제거");
 }
 
 function refreshNavigatorTimeline(): void {
@@ -2690,6 +4085,175 @@ function checkRecoveryOnLoad(): void {
   }
 }
 
+function createScoreSetupDialogIfReady(): void {
+  const host = document.getElementById("score-setup-dialog-host");
+  if (!host) {
+    log("새 악보 대화상자 마운트 지점을 찾지 못함 — 기본 새 악보로 계속합니다.");
+    return;
+  }
+
+  scoreSetupDialogHandle = createScoreSetupDialog(host, {
+    onConfirm: (setup: ScoreSetup) => {
+      void (async () => {
+        const xml = buildNewScoreXml(setup);
+        await loadScoreFromXml(
+          xml,
+          sanitizeFileName(setup.title) + ".musicxml",
+          null,
+        );
+        log("새 악보를 만들었습니다.");
+      })().catch((error) => log("오류: " + error));
+    },
+    onCancel: () => {
+      osmdHost.focus();
+    },
+  });
+}
+
+function createInstrumentsDialogIfReady(): void {
+  const host = document.getElementById("instruments-dialog-host");
+  if (!host) {
+    log("악기 대화상자 마운트 지점을 찾지 못함 — 악기 추가·변경을 쓸 수 없습니다.");
+    return;
+  }
+  instrumentsDialogHandle = createInstrumentsDialog(host, {
+    onConfirm: (parts: SetupPart[]) => {
+      void (async () => {
+        if (instrumentsDialogMode === "change") {
+          const partId = changeInstrumentPartId;
+          const first = parts[0];
+          if (!partId || !first) return;
+          const command: ChangeInstrumentCommand = {
+            type: "ChangeInstrument",
+            target: { type: "part", partId },
+            parameters: {
+              partId,
+              instrumentId: first.instrumentId,
+              partName: first.partNameKo,
+            },
+            preconditions: {},
+            metadata: { source: "user", label: "Change instrument" },
+          };
+          await applyEditorCommand(command, "악기 변경");
+        } else {
+          await addPartsFromDialog(parts);
+        }
+      })().catch((error) => log("오류: " + error));
+    },
+    onCancel: () => {
+      osmdHost.focus();
+    },
+  });
+}
+
+function createNoteDialogIfReady(): void {
+  const host = document.getElementById("note-dialog-host");
+  if (!host) {
+    log("음표 대화상자 마운트 지점을 찾지 못함 — 꾸밈음·보이스·조옮김을 쓸 수 없습니다.");
+    return;
+  }
+  noteDialogHandle = createNoteDialog(host, {
+    onConfirm: (result: NoteDialogResult) => {
+      void applyNoteDialogResult(result).catch((error) =>
+        log("오류: " + error),
+      );
+    },
+    onCancel: () => {
+      osmdHost.focus();
+    },
+  });
+}
+
+function createLineDialogIfReady(): void {
+  const host = document.getElementById("line-dialog-host");
+  if (!host) {
+    log("선 대화상자 마운트 지점을 찾지 못함 — 헤어핀·반복 엔딩·반복 마디선을 쓸 수 없습니다.");
+    return;
+  }
+  lineDialogHandle = createLineDialog(host, {
+    onConfirm: (result: LineDialogResult) => {
+      void applyLineDialogResult(result).catch((error) =>
+        log("오류: " + error),
+      );
+    },
+    onCancel: () => {
+      osmdHost.focus();
+    },
+  });
+}
+
+function createArticulationDialogIfReady(): void {
+  const host = document.getElementById("articulation-dialog-host");
+  if (!host) {
+    log("아티큘레이션 대화상자 마운트 지점을 찾지 못함 — 아티큘레이션·트레몰로·음표머리를 쓸 수 없습니다.");
+    return;
+  }
+  articulationDialogHandle = createArticulationDialog(host, {
+    onConfirm: (result: ArticulationDialogResult) => {
+      void applyArticulationDialogResult(result).catch((error) =>
+        log("오류: " + error),
+      );
+    },
+    onCancel: () => {
+      osmdHost.focus();
+    },
+  });
+}
+
+function createTextDialogIfReady(): void {
+  const host = document.getElementById("text-dialog-host");
+  if (!host) {
+    log("텍스트 대화상자 마운트 지점을 찾지 못함 — 가사·코드 기호·리허설 마크·텍스트를 쓸 수 없습니다.");
+    return;
+  }
+  textDialogHandle = createTextDialog(host, {
+    onConfirm: (result: TextDialogResult) => {
+      void applyTextDialogResult(result).catch((error) =>
+        log("오류: " + error),
+      );
+    },
+    onCancel: () => {
+      osmdHost.focus();
+    },
+  });
+}
+
+function createScoreInfoDialogIfReady(): void {
+  const host = document.getElementById("score-info-dialog-host");
+  if (!host) {
+    log("악보 정보 대화상자 마운트 지점을 찾지 못함 — 악보 정보·마디 번호를 쓸 수 없습니다.");
+    return;
+  }
+  scoreInfoDialogHandle = createScoreInfoDialog(host, {
+    onConfirm: (result: ScoreInfoDialogResult) => {
+      void applyScoreInfoDialogResult(result).catch((error) =>
+        log("오류: " + error),
+      );
+    },
+    onCancel: () => {
+      osmdHost.focus();
+    },
+  });
+}
+
+function createNotationDialogIfReady(): void {
+  const host = document.getElementById("notation-dialog-host");
+  if (!host) {
+    log("기보 대화상자 마운트 지점을 찾지 못함 — 음자리표·조표·박자표·마디선 변경을 쓸 수 없습니다.");
+    return;
+  }
+  notationDialogHandle = createNotationDialog(host, {
+    onConfirm: (result: NotationDialogResult) => {
+      void applyNotationDialogResult(result).catch((error) =>
+        log("오류: " + error),
+      );
+    },
+    onCancel: () => {
+      osmdHost.focus();
+    },
+  });
+}
+
 function createFilesPanelIfReady(): void {
   const bannerHost = document.getElementById("file-recovery-banner");
   const recentHost = document.getElementById("file-recent-list");
@@ -2869,6 +4433,57 @@ async function handleExportPng(): Promise<void> {
   }
 }
 
+/**
+ * Prints the score through the browser print dialog. The print page holds
+ * only the rendered score (A4, no app chrome), so the user saves a clean
+ * score PDF from the dialog. PDF export uses the same path.
+ */
+function handlePrint(): void {
+  const svg = renderedSvg();
+  if (!svg) {
+    log("인쇄 실패 — 렌더된 악보가 없습니다.");
+    return;
+  }
+  const html = buildPrintHtml(
+    new XMLSerializer().serializeToString(svg),
+    session.score.title,
+  );
+  const win = window.open("", "_blank");
+  if (!win) {
+    log("인쇄 실패 — 팝업이 차단되었습니다. 브라우저에서 팝업을 허용해 주세요.");
+    return;
+  }
+  win.document.write(html);
+  win.document.close();
+  win.focus();
+  win.print();
+  log("인쇄 창을 열었습니다 — 브라우저 인쇄 대화상자에서 PDF로 저장할 수 있습니다.");
+}
+
+function handleExportSvg(): void {
+  const svg = renderedSvg();
+  if (!svg) {
+    log("SVG 내보내기 실패 — 렌더된 악보가 없습니다.");
+    return;
+  }
+  try {
+    const fileText = buildStandaloneSvg(
+      new XMLSerializer().serializeToString(svg),
+      session.score.title,
+    );
+    const fileName = exportFileName(session.score.title, "svg");
+    triggerBlobDownload(
+      new Blob([fileText], { type: "image/svg+xml;charset=utf-8" }),
+      fileName,
+    );
+    log(`SVG 내보내기 완료 — ${fileName} (${fileText.length} bytes)`);
+  } catch (error) {
+    log(
+      `SVG 내보내기 실패 — ${error instanceof Error ? error.message : error}`,
+    );
+  }
+}
+
 async function writeViaHandle(
   handle: FileSystemFileHandle,
   xml: string,
@@ -3034,6 +4649,11 @@ async function handleFileNew(): Promise<void> {
     ) {
       return;
     }
+  }
+
+  if (scoreSetupDialogHandle) {
+    scoreSetupDialogHandle.open();
+    return;
   }
 
   await loadScoreFromXml(newScoreXml(), null, null);
@@ -3259,6 +4879,14 @@ async function init(): Promise<void> {
   createShellIfReady();
   createCopilotPanelIfReady();
   createWorkspaceShellIfReady();
+  createScoreSetupDialogIfReady();
+  createInstrumentsDialogIfReady();
+  createNotationDialogIfReady();
+  createNoteDialogIfReady();
+  createLineDialogIfReady();
+  createArticulationDialogIfReady();
+  createTextDialogIfReady();
+  createScoreInfoDialogIfReady();
   recentEntries = loadRecentEntries();
   createFilesPanelIfReady();
   createYoutubePanelIfReady();

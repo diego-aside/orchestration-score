@@ -60,6 +60,8 @@ export type Item = Note | Backup | Raw;
 export interface Measure {
   number: string;
   items: Item[];
+  /** <measure implicit="yes"> — short measure (pickup / split half); validation skips strict voice-duration checks. */
+  implicit?: boolean;
 }
 
 export interface Part {
@@ -169,6 +171,9 @@ export function parseMusicXML(xml: string): Score {
         .filter((candidate) => candidate.tagName === "measure")
         .map((measureElement) => ({
           number: measureElement.getAttribute("number") ?? "",
+          ...(measureElement.getAttribute("implicit") === "yes"
+            ? { implicit: true as const }
+            : {}),
           items: Array.from(measureElement.children).map((element): Item => {
             if (element.tagName === "note") {
               return parseNote(element, serializer.serializeToString(element));
@@ -847,7 +852,7 @@ export function serializeMusicXML(score: Score): string {
     xml += `  <part id="${escAttr(part.id)}">\n`;
 
     for (const measure of part.measures) {
-      xml += `    <measure number="${escAttr(measure.number)}">\n`;
+      xml += `    <measure number="${escAttr(measure.number)}"${measure.implicit === true ? ' implicit="yes"' : ""}>\n`;
 
       for (const item of measure.items) {
         if (item.kind === "note") {

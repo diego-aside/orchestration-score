@@ -25,6 +25,8 @@ import {
   type Transaction,
 } from "./commands.ts";
 import { DocumentSession } from "./document.ts";
+import { effectiveAttributes } from "./notation-commands.ts";
+import { buildNewScoreXml, setupFromPreset } from "./score-setup.ts";
 import {
   selectNote,
   type Selection,
@@ -1181,4 +1183,1335 @@ test("DeleteEvent on a beam-continue note needs no repair", () => {
     assert.fail(undone.error.message);
   }
   assert.equal(beamValue(session, "P1:1:s1:v1:o2:0"), "continue");
+});
+
+test("AddPart 후 undo/redo가 파트를 되돌린다", () => {
+  const session = createSession();
+  assert.equal(session.score.parts.length, 3);
+
+  const envelope = publicEnvelope("add-part-flute", session.revision, {
+    type: "AddPart",
+    target: { type: "score" },
+    parameters: {
+      instrumentId: "flute",
+      measures: 27,
+      restDuration: 96,
+      divisions: 24,
+      fifths: -1,
+      beats: 4,
+      beatType: 4,
+    },
+    preconditions: {},
+    metadata: { source: "user", label: "Add flute part" },
+  });
+
+  const applied = session.applyCommand(envelope);
+  if (!applied.ok) assert.fail(applied.error.message);
+  assert.equal(session.score.parts.length, 4);
+  assert.equal(session.score.parts[3].name, "플루트");
+  assert.equal(session.score.parts[3].id, "P4");
+
+  const undone = session.undo();
+  if (!undone.ok) assert.fail(undone.error.message);
+  assert.equal(session.score.parts.length, 3);
+
+  const redone = session.redo();
+  if (!redone.ok) assert.fail(redone.error.message);
+  assert.equal(session.score.parts.length, 4);
+  assert.equal(session.score.parts[3].name, "플루트");
+});
+
+test("SplitMeasure 후 undo하면 마디가 합쳐진다", () => {
+  const setup = setupFromPreset("satb");
+  assert.ok(setup);
+  const session = DocumentSession.fromXML(buildNewScoreXml(setup));
+  const part = session.score.parts[0];
+  const attributes = part.measures[0].items[0];
+  assert.equal(attributes.kind, "raw");
+  // Two half rests: the first ends exactly at the split point, so nothing crosses it.
+  part.measures[0].items = [
+    attributes,
+    { kind: "note", rest: true, duration: 48, type: "half", voice: 1, staff: 1, chord: false, grace: false },
+    { kind: "note", rest: true, duration: 48, type: "half", voice: 1, staff: 1, chord: false, grace: false },
+  ];
+  assert.equal(part.measures.length, 4);
+
+  const envelope = publicEnvelope("split-measure-1", session.revision, {
+    type: "SplitMeasure",
+    target: { type: "measure", partId: part.id, measureNumber: "1" },
+    parameters: { partId: part.id, measureNumber: "1", atOnset: 48 },
+    preconditions: {},
+    metadata: { source: "user", label: "Split measure 1" },
+  });
+
+  const applied = session.applyCommand(envelope);
+  if (!applied.ok) assert.fail(applied.error.message);
+  assert.equal(session.score.parts[0].measures.length, 5);
+  assert.equal(session.score.parts[0].measures[0].implicit, true);
+  assert.equal(session.score.parts[0].measures[1].implicit, true);
+
+  const undone = session.undo();
+  if (!undone.ok) assert.fail(undone.error.message);
+  assert.equal(session.score.parts[0].measures.length, 4);
+  assert.equal(session.score.parts[0].measures[0].implicit, undefined);
+});
+
+test("ChangeInstrument 후 undo하면 악기명이 돌아온다", () => {
+  const setup = setupFromPreset("satb");
+  assert.ok(setup);
+  const session = DocumentSession.fromXML(buildNewScoreXml(setup));
+  assert.equal(session.score.parts[0].name, "소프라노");
+
+  const envelope = publicEnvelope("change-to-alto", session.revision, {
+    type: "ChangeInstrument",
+    target: { type: "part", partId: "P1" },
+    parameters: { partId: "P1", instrumentId: "alto" },
+    preconditions: {},
+    metadata: { source: "user", label: "Change soprano to alto" },
+  });
+
+  const applied = session.applyCommand(envelope);
+  if (!applied.ok) assert.fail(applied.error.message);
+  assert.equal(session.score.parts[0].name, "알토");
+
+  const undone = session.undo();
+  if (!undone.ok) assert.fail(undone.error.message);
+  assert.equal(session.score.parts[0].name, "소프라노");
+});
+
+test("SetClef 후 undo하면 음자리표가 돌아온다", () => {
+  const setup = setupFromPreset("satb");
+  assert.ok(setup);
+  const session = DocumentSession.fromXML(buildNewScoreXml(setup));
+  const part = session.score.parts[0];
+  // The bass part already uses an F clef, so check this part's measure 2
+  // through the effective attributes, not the whole score text.
+  assert.equal(effectiveAttributes(session.score, part.id, "2")?.clefs[0].sign, "G");
+
+  const envelope = publicEnvelope("set-clef-f4", session.revision, {
+    type: "SetClef",
+    target: { type: "measure", partId: part.id, measureNumber: "2" },
+    parameters: { partId: part.id, measureNumber: "2", staff: 1, sign: "F", line: 4 },
+    preconditions: {},
+    metadata: { source: "user", label: "Set clef F4" },
+  });
+
+  const applied = session.applyCommand(envelope);
+  if (!applied.ok) assert.fail(applied.error.message);
+  assert.equal(effectiveAttributes(session.score, part.id, "2")?.clefs[0].sign, "F");
+
+  const undone = session.undo();
+  if (!undone.ok) assert.fail(undone.error.message);
+  assert.equal(effectiveAttributes(session.score, part.id, "2")?.clefs[0].sign, "G");
+  assert.equal(validateScore(session.score).length, 0);
+});
+
+test("SetKeySignature 후 undo하면 조표가 돌아온다", () => {
+  const setup = setupFromPreset("satb");
+  assert.ok(setup);
+  const session = DocumentSession.fromXML(buildNewScoreXml(setup));
+  const part = session.score.parts[0];
+
+  const envelope = publicEnvelope("set-key-minus-1", session.revision, {
+    type: "SetKeySignature",
+    target: { type: "measure", partId: part.id, measureNumber: "3" },
+    parameters: { partId: part.id, measureNumber: "3", fifths: -1 },
+    preconditions: {},
+    metadata: { source: "user", label: "Set key -1" },
+  });
+
+  const applied = session.applyCommand(envelope);
+  if (!applied.ok) assert.fail(applied.error.message);
+  assert.equal(serializeMusicXML(session.score).includes("<fifths>-1</fifths>"), true);
+
+  const undone = session.undo();
+  if (!undone.ok) assert.fail(undone.error.message);
+  assert.equal(serializeMusicXML(session.score).includes("<fifths>-1</fifths>"), false);
+  assert.equal(validateScore(session.score).length, 0);
+});
+
+test("SetTimeSignature 후 undo하면 박자표와 쉼표 길이가 돌아온다", () => {
+  const setup = setupFromPreset("satb");
+  assert.ok(setup);
+  const session = DocumentSession.fromXML(buildNewScoreXml(setup));
+  const part = session.score.parts[0];
+
+  const envelope = publicEnvelope("set-time-3-4", session.revision, {
+    type: "SetTimeSignature",
+    target: { type: "measure", partId: part.id, measureNumber: "2" },
+    parameters: { partId: part.id, measureNumber: "2", beats: 3, beatType: 4 },
+    preconditions: {},
+    metadata: { source: "user", label: "Set time 3/4" },
+  });
+
+  // The session replaces the score object on apply, so re-read the part
+  // fresh each time instead of using the pre-apply reference.
+  const restDuration = (): number => {
+    const current = session.score.parts[0].measures[1];
+    const rest = current.items.find((item) => item.kind === "note");
+    return rest && rest.kind === "note" ? (rest.duration ?? -1) : -1;
+  };
+
+  const applied = session.applyCommand(envelope);
+  if (!applied.ok) assert.fail(applied.error.message);
+  assert.equal(restDuration(), 72);
+
+  const undone = session.undo();
+  if (!undone.ok) assert.fail(undone.error.message);
+  assert.equal(restDuration(), 96);
+  assert.equal(validateScore(session.score).length, 0);
+});
+
+test("SetBarline 후 undo하면 마디선이 사라진다", () => {
+  const setup = setupFromPreset("satb");
+  assert.ok(setup);
+  const session = DocumentSession.fromXML(buildNewScoreXml(setup));
+  const part = session.score.parts[0];
+
+  const envelope = publicEnvelope("set-barline-final", session.revision, {
+    type: "SetBarline",
+    target: { type: "measure", partId: part.id, measureNumber: "2" },
+    parameters: { partId: part.id, measureNumber: "2", location: "right", barStyle: "light-heavy" },
+    preconditions: {},
+    metadata: { source: "user", label: "Set final barline" },
+  });
+
+  const applied = session.applyCommand(envelope);
+  if (!applied.ok) assert.fail(applied.error.message);
+  assert.equal(
+    serializeMusicXML(session.score).includes('<barline location="right"><bar-style>light-heavy</bar-style></barline>'),
+    true,
+  );
+
+  const undone = session.undo();
+  if (!undone.ok) assert.fail(undone.error.message);
+  assert.equal(
+    serializeMusicXML(session.score).includes('<barline location="right">'),
+    false,
+  );
+  assert.equal(validateScore(session.score).length, 0);
+});
+
+const TIE_FIXTURE_XML = `<?xml version="1.0" encoding="UTF-8"?>
+<score-partwise version="4.0">
+  <work><work-title>Note Commands Test</work-title></work>
+  <movement-title>Note Commands Test</movement-title>
+  <identification><creator type="composer">Test</creator></identification>
+  <part-list><score-part id="P1"><part-name>Test Part</part-name></score-part></part-list>
+  <part id="P1">
+    <measure number="1">
+      <attributes>
+        <divisions>24</divisions>
+        <key><fifths>0</fifths></key>
+        <time><beats>4</beats><beat-type>4</beat-type></time>
+        <clef><sign>G</sign><line>2</line></clef>
+      </attributes>
+      <note><pitch><step>C</step><octave>5</octave></pitch><duration>24</duration><voice>1</voice><type>quarter</type><staff>1</staff></note>
+      <note><pitch><step>C</step><octave>5</octave></pitch><duration>24</duration><voice>1</voice><type>quarter</type><staff>1</staff></note>
+      <note><rest/><duration>48</duration><voice>1</voice><type>half</type><staff>1</staff></note>
+    </measure>
+    <measure number="2">
+      <note><pitch><step>D</step><octave>5</octave></pitch><duration>24</duration><voice>1</voice><type>quarter</type><staff>1</staff></note>
+      <note><pitch><step>C</step><octave>5</octave></pitch><duration>24</duration><voice>1</voice><type>quarter</type><staff>1</staff></note>
+      <note><rest/><duration>48</duration><voice>1</voice><type>half</type><staff>1</staff></note>
+    </measure>
+  </part>
+</score-partwise>`;
+
+function fixtureEventIds(session: DocumentSession): string[] {
+  return listEventIds(session.score);
+}
+
+function fixtureNoteAt(session: DocumentSession, eventId: string): Note {
+  const location = session.findItem(eventId);
+  assert.ok(location, `이벤트를 찾을 수 없습니다: ${eventId}`);
+  const item = location.item;
+  assert.equal(item.kind, "note");
+  return item as Note;
+}
+
+test("AddTie 후 undo하면 이음표가 사라진다", () => {
+  const session = DocumentSession.fromXML(TIE_FIXTURE_XML);
+  const [firstC5, secondC5] = fixtureEventIds(session);
+  assert.ok(firstC5 && secondC5);
+
+  const envelope = publicEnvelope("add-tie-c5", session.revision, {
+    type: "AddTie",
+    target: { type: "event", eventId: firstC5 },
+    parameters: { eventId: firstC5 },
+    preconditions: {},
+    metadata: { source: "user", label: "Add tie" },
+  });
+
+  const applied = session.applyCommand(envelope);
+  if (!applied.ok) assert.fail(applied.error.message);
+  assert.deepEqual(fixtureNoteAt(session, firstC5).ties, [{ type: "start" }]);
+  assert.deepEqual(fixtureNoteAt(session, secondC5).ties, [{ type: "stop" }]);
+
+  const undone = session.undo();
+  if (!undone.ok) assert.fail(undone.error.message);
+  assert.equal(fixtureNoteAt(session, firstC5).ties, undefined);
+  assert.equal(fixtureNoteAt(session, secondC5).ties, undefined);
+  assert.equal(validateScore(session.score).length, 0);
+});
+
+test("RemoveTie 후 이음표가 사라진다", () => {
+  const session = DocumentSession.fromXML(TIE_FIXTURE_XML);
+  const [firstC5] = fixtureEventIds(session);
+  assert.ok(firstC5);
+
+  const add = session.applyCommand(
+    publicEnvelope("add-tie-c5", session.revision, {
+      type: "AddTie",
+      target: { type: "event", eventId: firstC5 },
+      parameters: { eventId: firstC5 },
+      preconditions: {},
+      metadata: { source: "user", label: "Add tie" },
+    }),
+  );
+  if (!add.ok) assert.fail(add.error.message);
+
+  const remove = session.applyCommand(
+    publicEnvelope("remove-tie-c5", session.revision, {
+      type: "RemoveTie",
+      target: { type: "event", eventId: firstC5 },
+      parameters: { eventId: firstC5 },
+      preconditions: {},
+      metadata: { source: "user", label: "Remove tie" },
+    }),
+  );
+  if (!remove.ok) assert.fail(remove.error.message);
+  assert.equal(fixtureNoteAt(session, firstC5).ties, undefined);
+  assert.equal(validateScore(session.score).length, 0);
+});
+
+test("AddGraceNote 후 undo하면 꾸밈음이 사라진다", () => {
+  const session = DocumentSession.fromXML(TIE_FIXTURE_XML);
+  const original = serializeMusicXML(session.score);
+  // Event order: C5, C5, rest, D5, C5, rest — the D5 is index 3.
+  const d5 = fixtureEventIds(session)[3];
+  assert.ok(d5);
+
+  const envelope = publicEnvelope("add-grace-d5", session.revision, {
+    type: "AddGraceNote",
+    target: { type: "event", eventId: d5 },
+    parameters: { eventId: d5, step: "D", octave: 5, type: "eighth" },
+    preconditions: {},
+    metadata: { source: "user", label: "Add grace note" },
+  });
+
+  const applied = session.applyCommand(envelope);
+  if (!applied.ok) assert.fail(applied.error.message);
+  const measure2 = session.score.parts[0].measures[1];
+  const grace = measure2.items.find(
+    (item) => item.kind === "note" && item.grace,
+  );
+  assert.ok(grace && grace.kind === "note");
+  assert.equal(grace.step, "D");
+  assert.equal(grace.duration, undefined);
+  assert.equal(validateScore(session.score).length, 0);
+
+  const undone = session.undo();
+  if (!undone.ok) assert.fail(undone.error.message);
+  assert.equal(serializeMusicXML(session.score), original);
+});
+
+test("RemoveGraceNote 후 꾸밈음이 사라진다", () => {
+  const session = DocumentSession.fromXML(TIE_FIXTURE_XML);
+  const d5 = fixtureEventIds(session)[3];
+  assert.ok(d5);
+
+  const add = session.applyCommand(
+    publicEnvelope("add-grace-d5", session.revision, {
+      type: "AddGraceNote",
+      target: { type: "event", eventId: d5 },
+      parameters: { eventId: d5, step: "D", octave: 5, type: "eighth" },
+      preconditions: {},
+      metadata: { source: "user", label: "Add grace note" },
+    }),
+  );
+  if (!add.ok) assert.fail(add.error.message);
+
+  const graceEventId = fixtureEventIds(session).find((eventId) => {
+    const location = session.findItem(eventId);
+    return location?.item.kind === "note" && location.item.grace;
+  });
+  assert.ok(graceEventId);
+
+  const remove = session.applyCommand(
+    publicEnvelope("remove-grace-d5", session.revision, {
+      type: "RemoveGraceNote",
+      target: { type: "event", eventId: graceEventId },
+      parameters: { eventId: graceEventId },
+      preconditions: {},
+      metadata: { source: "user", label: "Remove grace note" },
+    }),
+  );
+  if (!remove.ok) assert.fail(remove.error.message);
+  const measure2 = session.score.parts[0].measures[1];
+  assert.equal(
+    measure2.items.some((item) => item.kind === "note" && item.grace),
+    false,
+  );
+  assert.equal(validateScore(session.score).length, 0);
+});
+
+test("SwapVoices 후 undo하면 보이스가 돌아온다", () => {
+  const setup = setupFromPreset("satb");
+  assert.ok(setup);
+  const session = DocumentSession.fromXML(buildNewScoreXml(setup));
+  const part = session.score.parts[0];
+
+  const envelope = publicEnvelope("swap-voices-1-2", session.revision, {
+    type: "SwapVoices",
+    target: { type: "measure", partId: part.id, measureNumber: "1" },
+    parameters: { partId: part.id, measureNumber: "1", voiceA: 1, voiceB: 2 },
+    preconditions: {},
+    metadata: { source: "user", label: "Swap voices" },
+  });
+
+  // The session replaces the score object on apply, so re-read the part
+  // fresh each time instead of using the pre-apply reference.
+  const restVoice = (): number => {
+    const current = session.score.parts[0].measures[0];
+    const rest = current.items.find((item) => item.kind === "note");
+    return rest && rest.kind === "note" ? rest.voice : -1;
+  };
+
+  const applied = session.applyCommand(envelope);
+  if (!applied.ok) assert.fail(applied.error.message);
+  assert.equal(restVoice(), 2);
+
+  const undone = session.undo();
+  if (!undone.ok) assert.fail(undone.error.message);
+  assert.equal(restVoice(), 1);
+  assert.equal(validateScore(session.score).length, 0);
+});
+
+test("TransposePart 후 undo하면 음높이가 돌아온다", () => {
+  const session = DocumentSession.fromXML(presentB12XML);
+  const part = session.score.parts[0];
+  // Sharp-spelling transposition loses flat spellings (Bb +2 -> C, then
+  // -2 -> A#), so compare MIDI values, not raw spellings, after undo.
+  const stepSemitones: Record<string, number> = {
+    C: 0,
+    D: 2,
+    E: 4,
+    F: 5,
+    G: 7,
+    A: 9,
+    B: 11,
+  };
+  const midiValues = (): number[] =>
+    pitchedNotes(session.score).map(
+      (note) =>
+        (note.octave! + 1) * 12 +
+        (stepSemitones[note.step!] ?? 0) +
+        (note.alter ?? 0),
+    );
+  const before = midiValues();
+  assert.ok(before.length > 0);
+
+  const envelope = publicEnvelope("transpose-part-plus-2", session.revision, {
+    type: "TransposePart",
+    target: { type: "part", partId: part.id },
+    parameters: { partId: part.id, semitones: 2 },
+    preconditions: {},
+    metadata: { source: "user", label: "Transpose part" },
+  });
+
+  const applied = session.applyCommand(envelope);
+  if (!applied.ok) assert.fail(applied.error.message);
+  assert.deepEqual(
+    midiValues(),
+    before.map((value) => value + 2),
+  );
+  assert.equal(validateScore(session.score).length, 0);
+
+  const undone = session.undo();
+  if (!undone.ok) assert.fail(undone.error.message);
+  assert.deepEqual(midiValues(), before);
+  assert.equal(validateScore(session.score).length, 0);
+});
+
+test("AddSlur 후 undo하면 슬러가 사라진다", () => {
+  const session = DocumentSession.fromXML(TIE_FIXTURE_XML);
+  const [firstC5, secondC5] = fixtureEventIds(session);
+  assert.ok(firstC5 && secondC5);
+
+  const envelope = publicEnvelope("add-slur-c5", session.revision, {
+    type: "AddSlur",
+    target: { type: "event", eventId: firstC5 },
+    parameters: { startEventId: firstC5, endEventId: secondC5 },
+    preconditions: {},
+    metadata: { source: "user", label: "Add slur" },
+  });
+
+  const applied = session.applyCommand(envelope);
+  if (!applied.ok) assert.fail(applied.error.message);
+  assert.deepEqual(
+    fixtureNoteAt(session, firstC5).slurs?.map((slur) => slur.type),
+    ["start"],
+  );
+  assert.deepEqual(
+    fixtureNoteAt(session, secondC5).slurs?.map((slur) => slur.type),
+    ["stop"],
+  );
+
+  const undone = session.undo();
+  if (!undone.ok) assert.fail(undone.error.message);
+  assert.equal(fixtureNoteAt(session, firstC5).slurs, undefined);
+  assert.equal(fixtureNoteAt(session, secondC5).slurs, undefined);
+  assert.equal(validateScore(session.score).length, 0);
+});
+
+test("RemoveSlur 후 슬러가 사라진다", () => {
+  const session = DocumentSession.fromXML(TIE_FIXTURE_XML);
+  const [firstC5, secondC5] = fixtureEventIds(session);
+  assert.ok(firstC5 && secondC5);
+
+  const add = session.applyCommand(
+    publicEnvelope("add-slur-c5", session.revision, {
+      type: "AddSlur",
+      target: { type: "event", eventId: firstC5 },
+      parameters: { startEventId: firstC5, endEventId: secondC5 },
+      preconditions: {},
+      metadata: { source: "user", label: "Add slur" },
+    }),
+  );
+  if (!add.ok) assert.fail(add.error.message);
+
+  const remove = session.applyCommand(
+    publicEnvelope("remove-slur-c5", session.revision, {
+      type: "RemoveSlur",
+      target: { type: "event", eventId: firstC5 },
+      parameters: { startEventId: firstC5, endEventId: secondC5 },
+      preconditions: {},
+      metadata: { source: "user", label: "Remove slur" },
+    }),
+  );
+  if (!remove.ok) assert.fail(remove.error.message);
+  assert.equal(fixtureNoteAt(session, firstC5).slurs, undefined);
+  assert.equal(fixtureNoteAt(session, secondC5).slurs, undefined);
+  assert.equal(validateScore(session.score).length, 0);
+});
+
+test("AddHairpin 후 undo하면 헤어핀이 사라진다", () => {
+  const session = DocumentSession.fromXML(TIE_FIXTURE_XML);
+  const ids = fixtureEventIds(session);
+  const d5 = ids[3];
+  const c5 = ids[4];
+  assert.ok(d5 && c5);
+
+  const envelope = publicEnvelope("add-hairpin-d5-c5", session.revision, {
+    type: "AddHairpin",
+    target: { type: "event", eventId: d5 },
+    parameters: { startEventId: d5, endEventId: c5, kind: "crescendo" },
+    preconditions: {},
+    metadata: { source: "user", label: "Add hairpin" },
+  });
+
+  const applied = session.applyCommand(envelope);
+  if (!applied.ok) assert.fail(applied.error.message);
+  const xml = serializeMusicXML(session.score);
+  assert.ok(xml.includes('<wedge type="crescendo"/>'));
+  assert.ok(xml.includes('<wedge type="stop"/>'));
+  assert.equal(validateScore(session.score).length, 0);
+
+  const undone = session.undo();
+  if (!undone.ok) assert.fail(undone.error.message);
+  assert.equal(serializeMusicXML(session.score).includes("<wedge"), false);
+  assert.equal(validateScore(session.score).length, 0);
+});
+
+test("RemoveHairpin 후 헤어핀이 사라진다", () => {
+  const session = DocumentSession.fromXML(TIE_FIXTURE_XML);
+  const ids = fixtureEventIds(session);
+  const d5 = ids[3];
+  const c5 = ids[4];
+  assert.ok(d5 && c5);
+
+  const add = session.applyCommand(
+    publicEnvelope("add-hairpin-d5-c5", session.revision, {
+      type: "AddHairpin",
+      target: { type: "event", eventId: d5 },
+      parameters: { startEventId: d5, endEventId: c5, kind: "diminuendo" },
+      preconditions: {},
+      metadata: { source: "user", label: "Add hairpin" },
+    }),
+  );
+  if (!add.ok) assert.fail(add.error.message);
+  assert.ok(serializeMusicXML(session.score).includes('<wedge type="diminuendo"/>'));
+
+  const remove = session.applyCommand(
+    publicEnvelope("remove-hairpin-d5-c5", session.revision, {
+      type: "RemoveHairpin",
+      target: { type: "event", eventId: d5 },
+      parameters: { startEventId: d5, endEventId: c5 },
+      preconditions: {},
+      metadata: { source: "user", label: "Remove hairpin" },
+    }),
+  );
+  if (!remove.ok) assert.fail(remove.error.message);
+  assert.equal(serializeMusicXML(session.score).includes("<wedge"), false);
+  assert.equal(validateScore(session.score).length, 0);
+});
+
+test("AddEnding 후 undo하면 엔딩이 사라진다", () => {
+  const setup = setupFromPreset("satb");
+  assert.ok(setup);
+  const session = DocumentSession.fromXML(buildNewScoreXml(setup));
+  const part = session.score.parts[0];
+
+  const envelope = publicEnvelope("add-ending-1", session.revision, {
+    type: "AddEnding",
+    target: { type: "measure", partId: part.id, measureNumber: "2" },
+    parameters: {
+      partId: part.id,
+      measureNumber: "2",
+      number: "1",
+      type: "start",
+    },
+    preconditions: {},
+    metadata: { source: "user", label: "Add ending" },
+  });
+
+  const applied = session.applyCommand(envelope);
+  if (!applied.ok) assert.fail(applied.error.message);
+  assert.ok(
+    serializeMusicXML(session.score).includes(
+      '<ending number="1" type="start"/>',
+    ),
+  );
+  assert.equal(validateScore(session.score).length, 0);
+
+  const undone = session.undo();
+  if (!undone.ok) assert.fail(undone.error.message);
+  assert.equal(
+    serializeMusicXML(session.score).includes("<ending"),
+    false,
+  );
+  assert.equal(validateScore(session.score).length, 0);
+});
+
+test("RemoveEnding 후 엔딩이 사라진다", () => {
+  const setup = setupFromPreset("satb");
+  assert.ok(setup);
+  const session = DocumentSession.fromXML(buildNewScoreXml(setup));
+  const part = session.score.parts[0];
+
+  const add = session.applyCommand(
+    publicEnvelope("add-ending-1", session.revision, {
+      type: "AddEnding",
+      target: { type: "measure", partId: part.id, measureNumber: "2" },
+      parameters: {
+        partId: part.id,
+        measureNumber: "2",
+        number: "1",
+        type: "start",
+      },
+      preconditions: {},
+      metadata: { source: "user", label: "Add ending" },
+    }),
+  );
+  if (!add.ok) assert.fail(add.error.message);
+
+  const remove = session.applyCommand(
+    publicEnvelope("remove-ending-1", session.revision, {
+      type: "RemoveEnding",
+      target: { type: "measure", partId: part.id, measureNumber: "2" },
+      parameters: { partId: part.id, measureNumber: "2" },
+      preconditions: {},
+      metadata: { source: "user", label: "Remove ending" },
+    }),
+  );
+  if (!remove.ok) assert.fail(remove.error.message);
+  assert.equal(serializeMusicXML(session.score).includes("<ending"), false);
+  assert.equal(validateScore(session.score).length, 0);
+});
+
+test("AddRepeat 후 undo하면 반복 마디선이 사라진다", () => {
+  const setup = setupFromPreset("satb");
+  assert.ok(setup);
+  const session = DocumentSession.fromXML(buildNewScoreXml(setup));
+  const part = session.score.parts[0];
+
+  const forward = session.applyCommand(
+    publicEnvelope("add-repeat-forward", session.revision, {
+      type: "AddRepeat",
+      target: { type: "measure", partId: part.id, measureNumber: "1" },
+      parameters: {
+        partId: part.id,
+        measureNumber: "1",
+        location: "left",
+        direction: "forward",
+      },
+      preconditions: {},
+      metadata: { source: "user", label: "Add repeat" },
+    }),
+  );
+  if (!forward.ok) assert.fail(forward.error.message);
+
+  const backward = session.applyCommand(
+    publicEnvelope("add-repeat-backward", session.revision, {
+      type: "AddRepeat",
+      target: { type: "measure", partId: part.id, measureNumber: "2" },
+      parameters: {
+        partId: part.id,
+        measureNumber: "2",
+        location: "right",
+        direction: "backward",
+        times: 2,
+      },
+      preconditions: {},
+      metadata: { source: "user", label: "Add repeat" },
+    }),
+  );
+  if (!backward.ok) assert.fail(backward.error.message);
+  const xml = serializeMusicXML(session.score);
+  assert.ok(xml.includes('<repeat direction="forward"/>'));
+  assert.ok(xml.includes('<repeat direction="backward" times="2"/>'));
+  assert.equal(validateScore(session.score).length, 0);
+
+  const undoneBackward = session.undo();
+  if (!undoneBackward.ok) assert.fail(undoneBackward.error.message);
+  const undoneForward = session.undo();
+  if (!undoneForward.ok) assert.fail(undoneForward.error.message);
+  assert.equal(serializeMusicXML(session.score).includes("<repeat"), false);
+  assert.equal(validateScore(session.score).length, 0);
+});
+
+test("RemoveRepeat 후 반복 마디선이 사라진다", () => {
+  const setup = setupFromPreset("satb");
+  assert.ok(setup);
+  const session = DocumentSession.fromXML(buildNewScoreXml(setup));
+  const part = session.score.parts[0];
+
+  const add = session.applyCommand(
+    publicEnvelope("add-repeat-forward", session.revision, {
+      type: "AddRepeat",
+      target: { type: "measure", partId: part.id, measureNumber: "1" },
+      parameters: {
+        partId: part.id,
+        measureNumber: "1",
+        location: "left",
+        direction: "forward",
+      },
+      preconditions: {},
+      metadata: { source: "user", label: "Add repeat" },
+    }),
+  );
+  if (!add.ok) assert.fail(add.error.message);
+
+  const remove = session.applyCommand(
+    publicEnvelope("remove-repeat-forward", session.revision, {
+      type: "RemoveRepeat",
+      target: { type: "measure", partId: part.id, measureNumber: "1" },
+      parameters: {
+        partId: part.id,
+        measureNumber: "1",
+        location: "left",
+      },
+      preconditions: {},
+      metadata: { source: "user", label: "Remove repeat" },
+    }),
+  );
+  if (!remove.ok) assert.fail(remove.error.message);
+  assert.equal(serializeMusicXML(session.score).includes("<repeat"), false);
+  assert.equal(validateScore(session.score).length, 0);
+});
+
+test("AddArticulation 후 undo하면 아티큘레이션이 사라진다", () => {
+  const session = DocumentSession.fromXML(TIE_FIXTURE_XML);
+  const [firstC5] = fixtureEventIds(session);
+  assert.ok(firstC5);
+
+  const envelope = publicEnvelope("add-staccato-c5", session.revision, {
+    type: "AddArticulation",
+    target: { type: "event", eventId: firstC5 },
+    parameters: { eventId: firstC5, kind: "staccato" },
+    preconditions: {},
+    metadata: { source: "user", label: "Add articulation" },
+  });
+
+  const applied = session.applyCommand(envelope);
+  if (!applied.ok) assert.fail(applied.error.message);
+  assert.ok(serializeMusicXML(session.score).includes("<staccato/>"));
+  assert.equal(validateScore(session.score).length, 0);
+
+  const undone = session.undo();
+  if (!undone.ok) assert.fail(undone.error.message);
+  assert.equal(serializeMusicXML(session.score).includes("<staccato"), false);
+  assert.equal(validateScore(session.score).length, 0);
+});
+
+test("RemoveArticulation 후 아티큘레이션이 사라진다", () => {
+  const session = DocumentSession.fromXML(TIE_FIXTURE_XML);
+  const [firstC5] = fixtureEventIds(session);
+  assert.ok(firstC5);
+
+  const add = session.applyCommand(
+    publicEnvelope("add-accent-c5", session.revision, {
+      type: "AddArticulation",
+      target: { type: "event", eventId: firstC5 },
+      parameters: { eventId: firstC5, kind: "accent" },
+      preconditions: {},
+      metadata: { source: "user", label: "Add articulation" },
+    }),
+  );
+  if (!add.ok) assert.fail(add.error.message);
+  assert.ok(serializeMusicXML(session.score).includes("<accent/>"));
+
+  const remove = session.applyCommand(
+    publicEnvelope("remove-accent-c5", session.revision, {
+      type: "RemoveArticulation",
+      target: { type: "event", eventId: firstC5 },
+      parameters: { eventId: firstC5, kind: "accent" },
+      preconditions: {},
+      metadata: { source: "user", label: "Remove articulation" },
+    }),
+  );
+  if (!remove.ok) assert.fail(remove.error.message);
+  assert.equal(serializeMusicXML(session.score).includes("<accent"), false);
+  assert.equal(validateScore(session.score).length, 0);
+});
+
+test("SetTremolo 후 undo하면 트레몰로가 사라진다", () => {
+  const session = DocumentSession.fromXML(TIE_FIXTURE_XML);
+  const ids = fixtureEventIds(session);
+  const d5 = ids[3];
+  assert.ok(d5);
+
+  const envelope = publicEnvelope("set-tremolo-d5", session.revision, {
+    type: "SetTremolo",
+    target: { type: "event", eventId: d5 },
+    parameters: { eventId: d5, marks: 2 },
+    preconditions: {},
+    metadata: { source: "user", label: "Set tremolo" },
+  });
+
+  const applied = session.applyCommand(envelope);
+  if (!applied.ok) assert.fail(applied.error.message);
+  assert.ok(
+    serializeMusicXML(session.score).includes(
+      '<tremolo type="single" marks="2"/>',
+    ),
+  );
+  assert.equal(validateScore(session.score).length, 0);
+
+  const undone = session.undo();
+  if (!undone.ok) assert.fail(undone.error.message);
+  assert.equal(serializeMusicXML(session.score).includes("<tremolo"), false);
+  assert.equal(validateScore(session.score).length, 0);
+});
+
+test("RemoveTremolo 후 트레몰로가 사라진다", () => {
+  const session = DocumentSession.fromXML(TIE_FIXTURE_XML);
+  const ids = fixtureEventIds(session);
+  const d5 = ids[3];
+  assert.ok(d5);
+
+  const add = session.applyCommand(
+    publicEnvelope("set-tremolo-d5", session.revision, {
+      type: "SetTremolo",
+      target: { type: "event", eventId: d5 },
+      parameters: { eventId: d5, marks: 1 },
+      preconditions: {},
+      metadata: { source: "user", label: "Set tremolo" },
+    }),
+  );
+  if (!add.ok) assert.fail(add.error.message);
+
+  const remove = session.applyCommand(
+    publicEnvelope("remove-tremolo-d5", session.revision, {
+      type: "RemoveTremolo",
+      target: { type: "event", eventId: d5 },
+      parameters: { eventId: d5 },
+      preconditions: {},
+      metadata: { source: "user", label: "Remove tremolo" },
+    }),
+  );
+  if (!remove.ok) assert.fail(remove.error.message);
+  assert.equal(serializeMusicXML(session.score).includes("<tremolo"), false);
+  assert.equal(validateScore(session.score).length, 0);
+});
+
+test("SetNotehead 후 undo하면 음표머리가 돌아온다", () => {
+  const session = DocumentSession.fromXML(TIE_FIXTURE_XML);
+  const [firstC5, secondC5] = fixtureEventIds(session);
+  assert.ok(firstC5 && secondC5);
+
+  const envelope = publicEnvelope("set-notehead-x-c5", session.revision, {
+    type: "SetNotehead",
+    target: { type: "event", eventId: secondC5 },
+    parameters: { eventId: secondC5, notehead: "x" },
+    preconditions: {},
+    metadata: { source: "user", label: "Set notehead" },
+  });
+
+  const applied = session.applyCommand(envelope);
+  if (!applied.ok) assert.fail(applied.error.message);
+  assert.ok(serializeMusicXML(session.score).includes("<notehead>x</notehead>"));
+  assert.equal(validateScore(session.score).length, 0);
+
+  const undone = session.undo();
+  if (!undone.ok) assert.fail(undone.error.message);
+  assert.equal(serializeMusicXML(session.score).includes("<notehead"), false);
+  assert.equal(validateScore(session.score).length, 0);
+});
+
+test("RemoveNotehead 후 음표머리가 사라진다", () => {
+  const session = DocumentSession.fromXML(TIE_FIXTURE_XML);
+  const [firstC5, secondC5] = fixtureEventIds(session);
+  assert.ok(firstC5 && secondC5);
+
+  const add = session.applyCommand(
+    publicEnvelope("set-notehead-x-c5", session.revision, {
+      type: "SetNotehead",
+      target: { type: "event", eventId: secondC5 },
+      parameters: { eventId: secondC5, notehead: "diamond" },
+      preconditions: {},
+      metadata: { source: "user", label: "Set notehead" },
+    }),
+  );
+  if (!add.ok) assert.fail(add.error.message);
+  assert.ok(
+    serializeMusicXML(session.score).includes("<notehead>diamond</notehead>"),
+  );
+
+  const remove = session.applyCommand(
+    publicEnvelope("remove-notehead-c5", session.revision, {
+      type: "RemoveNotehead",
+      target: { type: "event", eventId: secondC5 },
+      parameters: { eventId: secondC5 },
+      preconditions: {},
+      metadata: { source: "user", label: "Remove notehead" },
+    }),
+  );
+  if (!remove.ok) assert.fail(remove.error.message);
+  assert.equal(serializeMusicXML(session.score).includes("<notehead"), false);
+  assert.equal(validateScore(session.score).length, 0);
+});
+
+test("AddLyric 후 undo하면 가사가 사라진다", () => {
+  const session = DocumentSession.fromXML(TIE_FIXTURE_XML);
+  const [firstC5] = fixtureEventIds(session);
+  assert.ok(firstC5);
+
+  const envelope = publicEnvelope("add-lyric-c5", session.revision, {
+    type: "AddLyric",
+    target: { type: "event", eventId: firstC5 },
+    parameters: { eventId: firstC5, text: "la", syllabic: "single", number: 1 },
+    preconditions: {},
+    metadata: { source: "user", label: "Add lyric" },
+  });
+
+  const applied = session.applyCommand(envelope);
+  if (!applied.ok) assert.fail(applied.error.message);
+  assert.ok(serializeMusicXML(session.score).includes("<text>la</text>"));
+  assert.equal(validateScore(session.score).length, 0);
+
+  const undone = session.undo();
+  if (!undone.ok) assert.fail(undone.error.message);
+  assert.equal(serializeMusicXML(session.score).includes("<lyric"), false);
+  assert.equal(validateScore(session.score).length, 0);
+});
+
+test("RemoveLyric 후 가사가 사라진다", () => {
+  const session = DocumentSession.fromXML(TIE_FIXTURE_XML);
+  const [firstC5] = fixtureEventIds(session);
+  assert.ok(firstC5);
+
+  const add = session.applyCommand(
+    publicEnvelope("add-lyric-c5", session.revision, {
+      type: "AddLyric",
+      target: { type: "event", eventId: firstC5 },
+      parameters: { eventId: firstC5, text: "la", syllabic: "begin", number: 1 },
+      preconditions: {},
+      metadata: { source: "user", label: "Add lyric" },
+    }),
+  );
+  if (!add.ok) assert.fail(add.error.message);
+  assert.ok(serializeMusicXML(session.score).includes("<lyric"));
+
+  const remove = session.applyCommand(
+    publicEnvelope("remove-lyric-c5", session.revision, {
+      type: "RemoveLyric",
+      target: { type: "event", eventId: firstC5 },
+      parameters: { eventId: firstC5, number: 1 },
+      preconditions: {},
+      metadata: { source: "user", label: "Remove lyric" },
+    }),
+  );
+  if (!remove.ok) assert.fail(remove.error.message);
+  assert.equal(serializeMusicXML(session.score).includes("<lyric"), false);
+  assert.equal(validateScore(session.score).length, 0);
+});
+
+test("AddChordSymbol 후 undo하면 코드 기호가 사라진다", () => {
+  const session = DocumentSession.fromXML(TIE_FIXTURE_XML);
+  const ids = fixtureEventIds(session);
+  const d5 = ids[3];
+  assert.ok(d5);
+
+  const envelope = publicEnvelope("add-chord-d5", session.revision, {
+    type: "AddChordSymbol",
+    target: { type: "event", eventId: d5 },
+    parameters: {
+      eventId: d5,
+      rootStep: "C",
+      kind: "major-seventh",
+      kindText: "maj7",
+    },
+    preconditions: {},
+    metadata: { source: "user", label: "Add chord symbol" },
+  });
+
+  const applied = session.applyCommand(envelope);
+  if (!applied.ok) assert.fail(applied.error.message);
+  assert.ok(serializeMusicXML(session.score).includes("<harmony>"));
+  assert.ok(
+    serializeMusicXML(session.score).includes(
+      '<kind text="maj7">major-seventh</kind>',
+    ),
+  );
+  assert.equal(validateScore(session.score).length, 0);
+
+  const undone = session.undo();
+  if (!undone.ok) assert.fail(undone.error.message);
+  assert.equal(serializeMusicXML(session.score).includes("<harmony"), false);
+  assert.equal(validateScore(session.score).length, 0);
+});
+
+test("RemoveChordSymbol 후 코드 기호가 사라진다", () => {
+  const session = DocumentSession.fromXML(TIE_FIXTURE_XML);
+  const ids = fixtureEventIds(session);
+  const d5 = ids[3];
+  assert.ok(d5);
+
+  const add = session.applyCommand(
+    publicEnvelope("add-chord-d5", session.revision, {
+      type: "AddChordSymbol",
+      target: { type: "event", eventId: d5 },
+      parameters: { eventId: d5, rootStep: "G", kind: "dominant" },
+      preconditions: {},
+      metadata: { source: "user", label: "Add chord symbol" },
+    }),
+  );
+  if (!add.ok) assert.fail(add.error.message);
+  assert.ok(serializeMusicXML(session.score).includes("<harmony>"));
+
+  const remove = session.applyCommand(
+    publicEnvelope("remove-chord-d5", session.revision, {
+      type: "RemoveChordSymbol",
+      target: { type: "event", eventId: d5 },
+      parameters: { eventId: d5 },
+      preconditions: {},
+      metadata: { source: "user", label: "Remove chord symbol" },
+    }),
+  );
+  if (!remove.ok) assert.fail(remove.error.message);
+  assert.equal(serializeMusicXML(session.score).includes("<harmony"), false);
+  assert.equal(validateScore(session.score).length, 0);
+});
+
+test("AddRehearsalMark 후 undo하면 리허설 마크가 사라진다", () => {
+  const setup = setupFromPreset("satb");
+  assert.ok(setup);
+  const session = DocumentSession.fromXML(buildNewScoreXml(setup));
+  const part = session.score.parts[0];
+
+  const envelope = publicEnvelope("add-rehearsal-m1", session.revision, {
+    type: "AddRehearsalMark",
+    target: { type: "measure", partId: part.id, measureNumber: "1" },
+    parameters: { partId: part.id, measureNumber: "1", text: "A" },
+    preconditions: {},
+    metadata: { source: "user", label: "Add rehearsal mark" },
+  });
+
+  const applied = session.applyCommand(envelope);
+  if (!applied.ok) assert.fail(applied.error.message);
+  assert.ok(
+    serializeMusicXML(session.score).includes("<rehearsal>A</rehearsal>"),
+  );
+  assert.equal(validateScore(session.score).length, 0);
+
+  const undone = session.undo();
+  if (!undone.ok) assert.fail(undone.error.message);
+  assert.equal(serializeMusicXML(session.score).includes("<rehearsal"), false);
+  assert.equal(validateScore(session.score).length, 0);
+});
+
+test("RemoveRehearsalMark 후 리허설 마크가 사라진다", () => {
+  const setup = setupFromPreset("satb");
+  assert.ok(setup);
+  const session = DocumentSession.fromXML(buildNewScoreXml(setup));
+  const part = session.score.parts[0];
+
+  const add = session.applyCommand(
+    publicEnvelope("add-rehearsal-m1", session.revision, {
+      type: "AddRehearsalMark",
+      target: { type: "measure", partId: part.id, measureNumber: "1" },
+      parameters: { partId: part.id, measureNumber: "1", text: "B" },
+      preconditions: {},
+      metadata: { source: "user", label: "Add rehearsal mark" },
+    }),
+  );
+  if (!add.ok) assert.fail(add.error.message);
+
+  const remove = session.applyCommand(
+    publicEnvelope("remove-rehearsal-m1", session.revision, {
+      type: "RemoveRehearsalMark",
+      target: { type: "measure", partId: part.id, measureNumber: "1" },
+      parameters: { partId: part.id, measureNumber: "1" },
+      preconditions: {},
+      metadata: { source: "user", label: "Remove rehearsal mark" },
+    }),
+  );
+  if (!remove.ok) assert.fail(remove.error.message);
+  assert.equal(serializeMusicXML(session.score).includes("<rehearsal"), false);
+  assert.equal(validateScore(session.score).length, 0);
+});
+
+test("AddText 후 undo하면 텍스트가 사라진다", () => {
+  const setup = setupFromPreset("satb");
+  assert.ok(setup);
+  const session = DocumentSession.fromXML(buildNewScoreXml(setup));
+  const part = session.score.parts[0];
+
+  const envelope = publicEnvelope("add-text-m1", session.revision, {
+    type: "AddText",
+    target: { type: "measure", partId: part.id, measureNumber: "1" },
+    parameters: {
+      partId: part.id,
+      measureNumber: "1",
+      text: "Espressivo",
+      placement: "above",
+    },
+    preconditions: {},
+    metadata: { source: "user", label: "Add text" },
+  });
+
+  const applied = session.applyCommand(envelope);
+  if (!applied.ok) assert.fail(applied.error.message);
+  assert.ok(
+    serializeMusicXML(session.score).includes("<words>Espressivo</words>"),
+  );
+  assert.equal(validateScore(session.score).length, 0);
+
+  const undone = session.undo();
+  if (!undone.ok) assert.fail(undone.error.message);
+  assert.equal(serializeMusicXML(session.score).includes("<words"), false);
+  assert.equal(validateScore(session.score).length, 0);
+});
+
+test("RemoveText 후 텍스트가 사라진다", () => {
+  const setup = setupFromPreset("satb");
+  assert.ok(setup);
+  const session = DocumentSession.fromXML(buildNewScoreXml(setup));
+  const part = session.score.parts[0];
+
+  const add = session.applyCommand(
+    publicEnvelope("add-text-m1", session.revision, {
+      type: "AddText",
+      target: { type: "measure", partId: part.id, measureNumber: "1" },
+      parameters: {
+        partId: part.id,
+        measureNumber: "1",
+        text: "dolce",
+        placement: "below",
+      },
+      preconditions: {},
+      metadata: { source: "user", label: "Add text" },
+    }),
+  );
+  if (!add.ok) assert.fail(add.error.message);
+  assert.ok(serializeMusicXML(session.score).includes("<words>dolce</words>"));
+
+  const remove = session.applyCommand(
+    publicEnvelope("remove-text-m1", session.revision, {
+      type: "RemoveText",
+      target: { type: "measure", partId: part.id, measureNumber: "1" },
+      parameters: { partId: part.id, measureNumber: "1", text: "dolce" },
+      preconditions: {},
+      metadata: { source: "user", label: "Remove text" },
+    }),
+  );
+  if (!remove.ok) assert.fail(remove.error.message);
+  assert.equal(serializeMusicXML(session.score).includes("<words"), false);
+  assert.equal(validateScore(session.score).length, 0);
+});
+
+test("SetScoreTitle 후 undo하면 제목이 돌아온다", () => {
+  const setup = setupFromPreset("satb");
+  assert.ok(setup);
+  const session = DocumentSession.fromXML(buildNewScoreXml(setup));
+  const oldTitle = session.score.title;
+
+  const envelope = publicEnvelope("set-title", session.revision, {
+    type: "SetScoreTitle",
+    target: { type: "score" },
+    parameters: { title: "새 제목" },
+    preconditions: {},
+    metadata: { source: "user", label: "Set score title" },
+  });
+
+  const applied = session.applyCommand(envelope);
+  if (!applied.ok) assert.fail(applied.error.message);
+  assert.equal(session.score.title, "새 제목");
+  assert.ok(serializeMusicXML(session.score).includes("<work-title>새 제목</work-title>"));
+  assert.equal(validateScore(session.score).length, 0);
+
+  const undone = session.undo();
+  if (!undone.ok) assert.fail(undone.error.message);
+  assert.equal(session.score.title, oldTitle);
+  assert.equal(validateScore(session.score).length, 0);
+});
+
+test("SetComposer 후 undo하면 작곡가가 돌아온다", () => {
+  const setup = setupFromPreset("satb");
+  assert.ok(setup);
+  const session = DocumentSession.fromXML(buildNewScoreXml(setup));
+  const oldComposer = session.score.composer;
+
+  const envelope = publicEnvelope("set-composer", session.revision, {
+    type: "SetComposer",
+    target: { type: "score" },
+    parameters: { composer: "홍길동" },
+    preconditions: {},
+    metadata: { source: "user", label: "Set composer" },
+  });
+
+  const applied = session.applyCommand(envelope);
+  if (!applied.ok) assert.fail(applied.error.message);
+  assert.equal(session.score.composer, "홍길동");
+  assert.ok(
+    serializeMusicXML(session.score).includes(
+      '<creator type="composer">홍길동</creator>',
+    ),
+  );
+  assert.equal(validateScore(session.score).length, 0);
+
+  const undone = session.undo();
+  if (!undone.ok) assert.fail(undone.error.message);
+  assert.equal(session.score.composer, oldComposer);
+  assert.equal(validateScore(session.score).length, 0);
+});
+
+test("SetMovementTitle 후 undo하면 부제목이 돌아온다", () => {
+  const setup = setupFromPreset("satb");
+  assert.ok(setup);
+  const session = DocumentSession.fromXML(buildNewScoreXml(setup));
+  const oldMovementTitle = session.score.movementTitle;
+
+  const envelope = publicEnvelope("set-movement-title", session.revision, {
+    type: "SetMovementTitle",
+    target: { type: "score" },
+    parameters: { movementTitle: "새 부제목" },
+    preconditions: {},
+    metadata: { source: "user", label: "Set movement title" },
+  });
+
+  const applied = session.applyCommand(envelope);
+  if (!applied.ok) assert.fail(applied.error.message);
+  assert.equal(session.score.movementTitle, "새 부제목");
+  assert.ok(
+    serializeMusicXML(session.score).includes(
+      "<movement-title>새 부제목</movement-title>",
+    ),
+  );
+  assert.equal(validateScore(session.score).length, 0);
+
+  const undone = session.undo();
+  if (!undone.ok) assert.fail(undone.error.message);
+  assert.equal(session.score.movementTitle, oldMovementTitle);
+  assert.equal(validateScore(session.score).length, 0);
+});
+
+test("SetMeasureNumber는 연속 마디 번호 규칙에 걸려 편집기에서 거부된다", () => {
+  // 마디 하나만 바꾸면 이웃 마디와 연속성이 깨져 트랜잭션 검증이 거부한다.
+  // 대화상자의 "마디 번호 변경"은 그래서 처음부터 다시 매기는 방식으로
+  // 선택한 마디가 원하는 번호가 되게 한다 (아래 테스트 참조).
+  const setup = setupFromPreset("satb");
+  assert.ok(setup);
+  const session = DocumentSession.fromXML(buildNewScoreXml(setup));
+  const part = session.score.parts[0];
+
+  const applied = session.applyCommand(
+    publicEnvelope("set-measure-number", session.revision, {
+      type: "SetMeasureNumber",
+      target: { type: "measure", partId: part.id, measureNumber: "2" },
+      parameters: { partId: part.id, measureNumber: "2", newNumber: "5" },
+      preconditions: {},
+      metadata: { source: "user", label: "Set measure number" },
+    }),
+  );
+  assert.equal(applied.ok, false);
+  assert.deepEqual(
+    session.score.parts[0].measures.map((measure) => measure.number),
+    ["1", "2", "3", "4"],
+  );
+});
+
+test("RenumberMeasures로 선택한 마디 번호를 맞출 수 있다", () => {
+  // 2번째 마디를 5로 만들려면 처음부터 4로 다시 매긴다 (4, 5, 6, 7).
+  const setup = setupFromPreset("satb");
+  assert.ok(setup);
+  const session = DocumentSession.fromXML(buildNewScoreXml(setup));
+  const part = session.score.parts[0];
+
+  const envelope = publicEnvelope("renumber-to-5", session.revision, {
+    type: "RenumberMeasures",
+    target: { type: "part", partId: part.id },
+    parameters: { partId: part.id, start: 4 },
+    preconditions: {},
+    metadata: { source: "user", label: "Renumber measures" },
+  });
+
+  const applied = session.applyCommand(envelope);
+  if (!applied.ok) assert.fail(applied.error.message);
+  assert.deepEqual(
+    session.score.parts[0].measures.map((measure) => measure.number),
+    ["4", "5", "6", "7"],
+  );
+  assert.equal(validateScore(session.score).length, 0);
+
+  const undone = session.undo();
+  if (!undone.ok) assert.fail(undone.error.message);
+  assert.deepEqual(
+    session.score.parts[0].measures.map((measure) => measure.number),
+    ["1", "2", "3", "4"],
+  );
+  assert.equal(validateScore(session.score).length, 0);
+});
+
+test("RenumberMeasures 후 undo하면 마디 번호가 돌아온다", () => {
+  const setup = setupFromPreset("satb");
+  assert.ok(setup);
+  const session = DocumentSession.fromXML(buildNewScoreXml(setup));
+  const part = session.score.parts[0];
+
+  const envelope = publicEnvelope("renumber-measures", session.revision, {
+    type: "RenumberMeasures",
+    target: { type: "part", partId: part.id },
+    parameters: { partId: part.id, start: 10 },
+    preconditions: {},
+    metadata: { source: "user", label: "Renumber measures" },
+  });
+
+  const applied = session.applyCommand(envelope);
+  if (!applied.ok) assert.fail(applied.error.message);
+  assert.deepEqual(
+    session.score.parts[0].measures.map((measure) => measure.number),
+    ["10", "11", "12", "13"],
+  );
+  assert.equal(validateScore(session.score).length, 0);
+
+  const undone = session.undo();
+  if (!undone.ok) assert.fail(undone.error.message);
+  assert.deepEqual(
+    session.score.parts[0].measures.map((measure) => measure.number),
+    ["1", "2", "3", "4"],
+  );
+  assert.equal(validateScore(session.score).length, 0);
 });

@@ -46,6 +46,19 @@ function wait(milliseconds = 15): Promise<void> {
   });
 }
 
+async function waitFor(
+  condition: () => boolean,
+  timeoutMs = 2000,
+): Promise<void> {
+  const start = Date.now();
+  while (!condition()) {
+    if (Date.now() - start > timeoutMs) {
+      throw new Error('timed out waiting for condition');
+    }
+    await wait(5);
+  }
+}
+
 function status(
   overrides: Partial<YoutubeJobStatus> = {},
 ): YoutubeJobStatus {
@@ -253,26 +266,37 @@ test('polling updates the status for each server stage', async () => {
   const observer = new dom.window.MutationObserver(() => {
     seen.push(statusLine().textContent ?? '');
   });
-  observer.observe(statusLine(), {
-    childList: true,
-    subtree: true,
-    characterData: true,
-  });
+  try {
+    observer.observe(statusLine(), {
+      childList: true,
+      subtree: true,
+      characterData: true,
+    });
 
-  urlInput().value = 'https://youtu.be/abc';
-  clickCreate();
-  await wait(35);
+    urlInput().value = 'https://youtu.be/abc';
+    clickCreate();
+    // Fixed 35ms was too tight under full-suite load: timers slip and the
+    // observer lags, so wait for all five stages instead of a fixed time.
+    await waitFor(() =>
+      ['대기 중', '다운로드 중', '전사 중', '템포 분석 중', '악보 만드는 중'].every(
+        (stage) => seen.some((value) => value.includes(stage)),
+      ),
+    );
 
-  assert.ok(seen.some((value) => value.includes('대기 중')));
-  assert.ok(seen.some((value) => value.includes('다운로드 중')));
-  assert.ok(seen.some((value) => value.includes('전사 중')));
-  assert.ok(seen.some((value) => value.includes('템포 분석 중')));
-  assert.ok(
-    seen.some((value) => value.includes('악보 만드는 중')),
-  );
-
-  observer.disconnect();
-  handle.destroy();
+    assert.ok(seen.some((value) => value.includes('대기 중')));
+    assert.ok(seen.some((value) => value.includes('다운로드 중')));
+    assert.ok(seen.some((value) => value.includes('전사 중')));
+    assert.ok(seen.some((value) => value.includes('템포 분석 중')));
+    assert.ok(
+      seen.some((value) => value.includes('악보 만드는 중')),
+    );
+  } finally {
+    // The mock never returns a terminal status, so the poll loop only
+    // stops here. destroy() must run even when an assertion above throws,
+    // or the live timer keeps the test process alive forever.
+    observer.disconnect();
+    handle.destroy();
+  }
 });
 
 test('done job opens the exact MusicXML once with the job id filename', async () => {
