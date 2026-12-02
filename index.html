@@ -688,6 +688,56 @@
       border-left: 1px solid var(--chrome-line);
     }
 
+    /* Floating panels (Sibelius-style popups). */
+    .float-panel {
+      position: fixed;
+      z-index: 30;
+      width: 220px;
+      background: var(--chrome-light);
+      border: 1px solid var(--chrome-line);
+      border-radius: 4px;
+      box-shadow: 0 2px 10px rgba(0, 0, 0, 0.35);
+      font: inherit;
+    }
+
+    .float-panel-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 6px;
+      padding: 3px 8px;
+      background: var(--chrome-dark);
+      border-bottom: 1px solid var(--chrome-line);
+      cursor: grab;
+      user-select: none;
+      touch-action: none;
+    }
+
+    .float-panel-dragging .float-panel-header { cursor: grabbing; }
+
+    .float-panel-title {
+      font-weight: 600;
+      font-size: 12px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .float-panel-hide {
+      padding: 0 8px;
+      min-height: 0;
+      font-size: 13px;
+      line-height: 1.4;
+    }
+
+    .float-panel-body {
+      max-height: 70vh;
+      overflow: auto;
+      padding: 6px;
+    }
+
+    .float-panel-hidden { display: none !important; }
+
     .pwa-update-banner {
       display: flex;
       align-items: center;
