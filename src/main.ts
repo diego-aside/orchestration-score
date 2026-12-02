@@ -95,6 +95,38 @@ import {
   createKeyboardPanel,
   type KeyboardPanelHandle,
 } from "./keyboard-panel.ts";
+import { themeCssVariables } from "./theme.ts";
+import type { MenuAction } from "./menu-model.ts";
+import {
+  createDefaultLayoutState,
+  loadLayoutState,
+  saveLayoutState,
+  setRightSheetTab,
+  toggleLeftRail as toggleLeftRailState,
+  toggleRightSheet as toggleRightSheetState,
+  type LayoutState,
+  type RightSheetTab,
+} from "./layout-state.ts";
+import {
+  createTopBar,
+  type TopBarHandle,
+} from "./components/top-bar.ts";
+import {
+  createMenuBar,
+  type MenuBarHandle,
+} from "./components/menu-bar.ts";
+import {
+  createPillToolbar,
+  type PillToolbarHandle,
+} from "./components/pill-toolbar.ts";
+import {
+  createSideSheet,
+  type SideSheetHandle,
+} from "./components/side-sheet.ts";
+import {
+  createStatusBar,
+  type StatusBarHandle,
+} from "./components/status-bar.ts";
 import { scoreToMidi } from "./midi.ts";
 import type { Selection } from "./selection.ts";
 import {
@@ -390,6 +422,21 @@ function syncShell(): void {
   });
   shellHandle.setStatus(statusSegments);
   shellHandle.setUndoRedo(session.canUndo, session.canRedo);
+  const wsContext = {
+    hasSelection: currentSelection !== null,
+    hasCaret: inputState !== null,
+    canUndo: session.canUndo,
+    canRedo: session.canRedo,
+  };
+  menuBarHandle?.setContext(wsContext);
+  pillToolbarHandle?.setContext(wsContext);
+  statusBarHandle?.setSegments(
+    statusSegments.map((segment) => ({
+      label: STATUS_LABELS[segment.id] ?? segment.id,
+      value: segment.text,
+    })),
+  );
+  statusBarHandle?.setZoom(osmd.zoom);
   }
   syncCopilotPanel();
 }
@@ -1330,6 +1377,15 @@ async function applyZoom(direction: 1 | -1): Promise<void> {
   await renderSession(`확대/축소: ${Math.round(next * 100)}%`);
 }
 
+/* Phase A: the status bar zoom slider sets an absolute zoom level. */
+async function applyZoomTo(value: number): Promise<void> {
+  const next = Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, value));
+  if (next === currentZoom) return;
+
+  currentZoom = next;
+  await renderSession(`확대/축소: ${Math.round(next * 100)}%`);
+}
+
 /* D18: cycle between the two bundled scores. */
 async function switchScore(): Promise<void> {
   const selector = $<HTMLSelectElement>("score-select");
@@ -1849,18 +1905,14 @@ function createShellIfReady(): void {
         osmdHost.focus();
       },
       onPanelToggle: (panel, visible) => {
-        // The panel header Hide/Show button: when the panel floats,
-        // the floating panel owns visibility — delegate to it and let
-        // its onVisibilityChange sync the shell state and toolbar.
-        const floating =
-          panel === "keypad"
-            ? floatingPanels.keypad
-            : panel === "inspector"
-              ? floatingPanels.inspector
-              : undefined;
-        if (floating) {
-          if (visible) floating.show();
-          else floating.hide();
+        // Phase A: the keypad and inspector live in the right side
+        // sheet (input / properties tabs), not in floating panels.
+        // Hiding a tab hides the whole sheet when that tab is active.
+        if (panel === "keypad" || panel === "inspector") {
+          const tab: RightSheetTab =
+            panel === "keypad" ? "input" : "properties";
+          if (visible) showSideSheetTab(tab);
+          else if (sideSheetTab === tab) hideSideSheet();
           osmdHost.focus();
           return;
         }
@@ -1888,20 +1940,15 @@ function createShellIfReady(): void {
 }
 
 /*
- * Floating panels (Sibelius-style popups): the docked keypad, inspector,
- * copilot and YouTube panels become draggable popups. The floating panel
- * owns visibility; its onVisibilityChange keeps the shell state and the
- * toolbar toggles in sync, so the shell header Hide/Show, the floating
- * panel close button and the toolbar toggles all agree.
+ * Phase A Workspace shell: top bar + menu bar + pill toolbar + left
+ * rail (navigator) + right side sheet (keypad / inspector / copilot)
+ * + bottom status bar. The old ribbon and status mounts stay in the
+ * DOM (hidden) so shell.ts keeps working unchanged; the menu bar and
+ * pill toolbar drive the same actions through dispatchMenuAction.
+ * Floating panels remain only for YouTube, timeline and keyboard
+ * (compat mode); the sheet and rail own the rest.
  */
-type FloatingPanelId =
-  | "keypad"
-  | "inspector"
-  | "copilot"
-  | "youtube"
-  | "navigator"
-  | "timeline"
-  | "keyboard";
+type FloatingPanelId = "youtube" | "timeline" | "keyboard";
 
 let floatingPanels: Partial<Record<FloatingPanelId, FloatingPanelHandle>> =
   {};
@@ -1910,9 +1957,270 @@ let navigatorPanelHandle: NavigatorPanelHandle | null = null;
 let timelinePanelHandle: TimelinePanelHandle | null = null;
 let keyboardPanelHandle: KeyboardPanelHandle | null = null;
 
-function syncPanelToggle(panel: FloatingPanelId, visible: boolean): void {
-  const button = document.getElementById(`btn-toggle-${panel}`);
-  button?.setAttribute("aria-pressed", String(visible));
+let workspaceLayout: LayoutState = createDefaultLayoutState();
+let sideSheetTab: RightSheetTab = "properties";
+let topBarHandle: TopBarHandle | null = null;
+let menuBarHandle: MenuBarHandle | null = null;
+let pillToolbarHandle: PillToolbarHandle | null = null;
+let sideSheetHandle: SideSheetHandle | null = null;
+let statusBarHandle: StatusBarHandle | null = null;
+let panelToggles: Record<string, boolean> = {};
+
+const STATUS_LABELS: Record<string, string> = {
+  selection: "선택",
+  caret: "캐럿",
+  duration: "길이",
+  revision: "수정",
+  validation: "검증",
+  zoom: "확대/축소",
+  "pwa-version": "버전",
+};
+
+function saveWorkspaceLayout(): void {
+  try {
+    saveLayoutState(localStorage, workspaceLayout);
+  } catch {
+    // Layout persistence is best-effort.
+  }
+}
+
+function syncWorkspaceChrome(): void {
+  document.body.classList.toggle(
+    "ws-rail-closed",
+    !workspaceLayout.leftRailOpen,
+  );
+  document.body.classList.toggle(
+    "ws-sheet-closed",
+    !workspaceLayout.rightSheetOpen,
+  );
+  panelToggles = {
+    "toggle-keypad":
+      workspaceLayout.rightSheetOpen && sideSheetTab === "input",
+    "toggle-inspector":
+      workspaceLayout.rightSheetOpen && sideSheetTab === "properties",
+    "toggle-copilot":
+      workspaceLayout.rightSheetOpen && sideSheetTab === "copilot",
+    "toggle-youtube": floatingPanels.youtube?.isVisible() ?? true,
+    "toggle-navigator": workspaceLayout.leftRailOpen,
+    "toggle-timeline": floatingPanels.timeline?.isVisible() ?? true,
+    "toggle-keyboard": floatingPanels.keyboard?.isVisible() ?? true,
+  };
+  pillToolbarHandle?.setToggles(panelToggles);
+}
+
+function showSideSheetTab(tab: RightSheetTab): void {
+  sideSheetTab = tab;
+  workspaceLayout = setRightSheetTab(workspaceLayout, tab);
+  workspaceLayout = { ...workspaceLayout, rightSheetOpen: true };
+  sideSheetHandle?.setTab(tab);
+  sideSheetHandle?.setOpen(true);
+  syncWorkspaceChrome();
+  saveWorkspaceLayout();
+}
+
+function hideSideSheet(): void {
+  workspaceLayout = { ...workspaceLayout, rightSheetOpen: false };
+  sideSheetHandle?.setOpen(false);
+  syncWorkspaceChrome();
+  saveWorkspaceLayout();
+}
+
+function toggleLeftRail(): void {
+  workspaceLayout = toggleLeftRailState(workspaceLayout);
+  syncWorkspaceChrome();
+  saveWorkspaceLayout();
+  osmdHost.focus();
+}
+
+function applyScoreOnly(): void {
+  const anyVisible =
+    workspaceLayout.leftRailOpen ||
+    workspaceLayout.rightSheetOpen ||
+    Object.values(floatingPanels).some((panel) => panel?.isVisible());
+  workspaceLayout = {
+    ...workspaceLayout,
+    leftRailOpen: !anyVisible,
+    rightSheetOpen: !anyVisible,
+  };
+  if (anyVisible) {
+    sideSheetHandle?.setOpen(false);
+    for (const panel of Object.values(floatingPanels)) panel?.hide();
+  } else {
+    sideSheetHandle?.setOpen(true);
+  }
+  syncWorkspaceChrome();
+  saveWorkspaceLayout();
+  osmdHost.focus();
+}
+
+function dispatchMenuAction(action: MenuAction): void {
+  switch (action) {
+    case "openFile":
+      void handleFileOpen();
+      return;
+    case "saveFile":
+      void handleFileSave();
+      return;
+    case "saveFileAs":
+      void handleFileSaveAs();
+      return;
+    case "newFile":
+      void handleFileNew();
+      return;
+    case "openRecent": {
+      const first = document
+        .getElementById("file-recent-list")
+        ?.querySelector("button");
+      if (first instanceof HTMLButtonElement) first.focus();
+      else log("최근 파일이 없습니다.");
+      return;
+    }
+    case "exportMidi":
+      handleExportMidi();
+      return;
+    case "exportPng":
+      void handleExportPng();
+      return;
+    case "exportPdf":
+      window.print();
+      return;
+    case "exportMusicXml":
+      void handleFileSaveAs();
+      return;
+    case "togglePanel:keypad":
+      showSideSheetTab("input");
+      return;
+    case "togglePanel:inspector":
+      showSideSheetTab("properties");
+      return;
+    case "togglePanel:copilot":
+      showSideSheetTab("copilot");
+      return;
+    case "togglePanel:youtube":
+      floatingPanels.youtube?.toggle();
+      return;
+    case "togglePanel:navigator":
+      toggleLeftRail();
+      return;
+    case "togglePanel:timeline":
+      floatingPanels.timeline?.toggle();
+      return;
+    case "togglePanel:keyboard":
+      floatingPanels.keyboard?.toggle();
+      return;
+    case "scoreOnly":
+      applyScoreOnly();
+      return;
+    case "showAllPanels": {
+      workspaceLayout = {
+        ...workspaceLayout,
+        leftRailOpen: true,
+        rightSheetOpen: true,
+      };
+      sideSheetHandle?.setOpen(true);
+      for (const panel of Object.values(floatingPanels)) panel?.show();
+      syncWorkspaceChrome();
+      saveWorkspaceLayout();
+      return;
+    }
+    case "noop":
+    case "exportSvg":
+    case "exportAudio":
+    case "scoreInfo":
+    case "versionHistory":
+    case "commandSearch":
+    case "keyboardShortcuts":
+    case "about":
+      log(`아직 준비되지 않았습니다: ${action}`);
+      return;
+    default:
+      dispatchShellAction(action);
+      return;
+  }
+}
+
+function createWorkspaceShellIfReady(): void {
+  const topBar = document.getElementById("top-bar");
+  const menuBar = document.getElementById("menu-bar");
+  const pillToolbar = document.getElementById("pill-toolbar");
+  const rightSheet = document.getElementById("right-sheet");
+  const statusBar = document.getElementById("status-bar");
+  if (!topBar || !menuBar || !pillToolbar || !rightSheet || !statusBar) {
+    log("워크스페이스 셸 마운트 지점을 찾지 못함 — 기존 셸로 계속합니다.");
+    return;
+  }
+
+  if (!document.getElementById("ws-theme-vars")) {
+    const style = document.createElement("style");
+    style.id = "ws-theme-vars";
+    style.textContent = themeCssVariables();
+    document.head.append(style);
+  }
+
+  try {
+    workspaceLayout = loadLayoutState(localStorage);
+  } catch {
+    workspaceLayout = createDefaultLayoutState();
+  }
+  sideSheetTab = workspaceLayout.rightSheetTab;
+
+  topBarHandle = createTopBar(topBar, {
+    onNewFile: () => {
+      void handleFileNew();
+    },
+    onVersionHistory: () => {
+      log("버전 기록은 아직 준비되지 않았습니다.");
+    },
+    onComments: () => {
+      log("댓글은 아직 준비되지 않았습니다.");
+    },
+    onShare: () => {
+      log("공유는 아직 준비되지 않았습니다.");
+    },
+  });
+  menuBarHandle = createMenuBar(menuBar, {
+    onAction: (action) => {
+      dispatchMenuAction(action);
+      osmdHost.focus();
+    },
+  });
+  pillToolbarHandle = createPillToolbar(pillToolbar, {
+    onAction: (action) => {
+      dispatchMenuAction(action);
+      osmdHost.focus();
+    },
+  });
+  sideSheetHandle = createSideSheet(rightSheet, {
+    onTabChange: (tab) => {
+      sideSheetTab = tab;
+      workspaceLayout = setRightSheetTab(workspaceLayout, tab);
+      syncWorkspaceChrome();
+      saveWorkspaceLayout();
+    },
+    onClose: () => {
+      hideSideSheet();
+    },
+  });
+  sideSheetHandle.setTab(sideSheetTab);
+  sideSheetHandle.setWidth(workspaceLayout.rightSheetWidth);
+  statusBarHandle = createStatusBar(statusBar, {
+    onZoomIn: () => {
+      void applyZoom(1);
+    },
+    onZoomOut: () => {
+      void applyZoom(-1);
+    },
+    onZoomSet: (value) => {
+      void applyZoomTo(value);
+    },
+    onViewChange: () => {
+      // Page view is the only view for now.
+    },
+  });
+
+  syncWorkspaceChrome();
+  syncFileUI();
+  log("워크스페이스 셸 마운트 완료: 상단바·메뉴바·알약 도구 모음·사이드 시트·상태 표시줄");
 }
 
 /*
@@ -2011,72 +2319,46 @@ function scrollToMeasure(measureNumber: string): boolean {
   return true;
 }
 
-function floatPanelsIfReady(): void {
+function placePanelsIfReady(): void {
   const keypad = document.getElementById("shell-keypad");
   const inspector = document.getElementById("shell-inspector");
   const copilot = document.getElementById("copilot-panel");
   const youtubeRow = document.getElementById("youtube-row");
-  const navigatorHost = document.createElement("div");
+  const navigatorHost = document.getElementById("navigator-host");
   const timelineHost = document.createElement("div");
   const keyboardHost = document.createElement("div");
 
-  if (!keypad || !inspector || !copilot || !youtubeRow) {
-    log("플로팅 패널을 만들 요소를 찾지 못함 — 도크 상태로 계속합니다.");
+  if (
+    !keypad ||
+    !inspector ||
+    !copilot ||
+    !youtubeRow ||
+    !navigatorHost ||
+    !sideSheetHandle
+  ) {
+    log("패널을 배치할 요소를 찾지 못함 — 도크 상태로 계속합니다.");
     return;
   }
+
+  // The side sheet owns the keypad, inspector and copilot now.
+  sideSheetHandle.contentHost("input").append(keypad);
+  sideSheetHandle.contentHost("properties").append(inspector);
+  sideSheetHandle.contentHost("copilot").append(copilot);
+  const commentsHost = sideSheetHandle.contentHost("comments");
+  const commentsEmpty = document.createElement("p");
+  commentsEmpty.textContent = "댓글이 없습니다.";
+  commentsHost.append(commentsEmpty);
+  if (!workspaceLayout.rightSheetOpen) sideSheetHandle.setOpen(false);
 
   const vw = window.innerWidth;
   const vh = window.innerHeight;
   const onVisibilityChange =
     (panel: FloatingPanelId) => (visible: boolean) => {
-      if (panel === "keypad" || panel === "inspector") {
-        shellState = {
-          ...shellState,
-          panels: {
-            ...shellState.panels,
-            keypadVisible:
-              panel === "keypad"
-                ? visible
-                : shellState.panels.keypadVisible,
-            inspectorVisible:
-              panel === "inspector"
-                ? visible
-                : shellState.panels.inspectorVisible,
-          },
-        };
-        syncShell();
-      }
-      syncPanelToggle(panel, visible);
+      panelToggles[`toggle-${panel}`] = visible;
+      syncWorkspaceChrome();
     };
 
   floatingPanels = {
-    keypad: createFloatingPanel(document, {
-      id: "keypad",
-      title: "키패드",
-      content: keypad,
-      initialPosition: {
-        x: Math.max(16, vw - 260),
-        y: Math.max(120, vh - 380),
-      },
-      storageKey: "orchestration-score.panel.keypad",
-      onVisibilityChange: onVisibilityChange("keypad"),
-    }),
-    inspector: createFloatingPanel(document, {
-      id: "inspector",
-      title: "인스펙터",
-      content: inspector,
-      initialPosition: { x: Math.max(16, vw - 360), y: 120 },
-      storageKey: "orchestration-score.panel.inspector",
-      onVisibilityChange: onVisibilityChange("inspector"),
-    }),
-    copilot: createFloatingPanel(document, {
-      id: "copilot",
-      title: "AI 코파일럿",
-      content: copilot,
-      initialPosition: { x: 16, y: 120 },
-      storageKey: "orchestration-score.panel.copilot",
-      onVisibilityChange: onVisibilityChange("copilot"),
-    }),
     youtube: createFloatingPanel(document, {
       id: "youtube",
       title: "유튜브 초안",
@@ -2084,17 +2366,6 @@ function floatPanelsIfReady(): void {
       initialPosition: { x: 16, y: 460 },
       storageKey: "orchestration-score.panel.youtube",
       onVisibilityChange: onVisibilityChange("youtube"),
-    }),
-    navigator: createFloatingPanel(document, {
-      id: "navigator",
-      title: "네비게이터",
-      content: navigatorHost,
-      initialPosition: {
-        x: 16,
-        y: Math.max(120, vh - 220),
-      },
-      storageKey: "orchestration-score.panel.navigator",
-      onVisibilityChange: onVisibilityChange("navigator"),
     }),
     timeline: createFloatingPanel(document, {
       id: "timeline",
@@ -2161,17 +2432,12 @@ function floatPanelsIfReady(): void {
   });
   refreshNavigatorTimeline();
 
-  // A restored or default position can put a tall panel (the keypad
-  // with its edit and voice rows) partly below the viewport, leaving
-  // its bottom row unreachable. Fit every panel fully on screen at
-  // load; dragging during the session still only guarantees the
-  // header stays visible (panels.ts clamp).
+  // A restored or default position can put a tall panel partly below
+  // the viewport, leaving its bottom row unreachable. Fit every
+  // floating panel fully on screen at load; dragging during the
+  // session still only guarantees the header stays visible.
   for (const panel of [
-    floatingPanels.keypad,
-    floatingPanels.inspector,
-    floatingPanels.copilot,
     floatingPanels.youtube,
-    floatingPanels.navigator,
     floatingPanels.timeline,
     floatingPanels.keyboard,
   ]) {
@@ -2190,51 +2456,9 @@ function floatPanelsIfReady(): void {
     element.style.top = `${Math.max(8, y)}px`;
   }
 
-  // The dock containers are empty now; hide them so the score fills the
-  // freed space.
-  document.body.classList.add("floating-panels");
+  syncWorkspaceChrome();
 
-  // Toolbar toggles reflect the stored visibility (a panel may start
-  // hidden from a previous session).
-  (Object.keys(floatingPanels) as FloatingPanelId[]).forEach((panel) => {
-    syncPanelToggle(panel, floatingPanels[panel]?.isVisible() ?? true);
-  });
-
-  const wireToggle = (panel: FloatingPanelId): void => {
-    document
-      .getElementById(`btn-toggle-${panel}`)
-      ?.addEventListener("click", () => {
-        floatingPanels[panel]?.toggle();
-        osmdHost.focus();
-      });
-  };
-  wireToggle("keypad");
-  wireToggle("inspector");
-  wireToggle("copilot");
-  wireToggle("youtube");
-  wireToggle("navigator");
-  wireToggle("timeline");
-  wireToggle("keyboard");
-
-  document.getElementById("btn-score-only")?.addEventListener("click", () => {
-    const panels = [
-      floatingPanels.keypad,
-      floatingPanels.inspector,
-      floatingPanels.copilot,
-      floatingPanels.youtube,
-      floatingPanels.navigator,
-      floatingPanels.timeline,
-      floatingPanels.keyboard,
-    ];
-    const anyVisible = panels.some((panel) => panel?.isVisible());
-    for (const panel of panels) {
-      if (anyVisible) panel?.hide();
-      else panel?.show();
-    }
-    osmdHost.focus();
-  });
-
-  log("플로팅 패널 연결 완료: 키패드·인스펙터·코파일럿·유튜브 초안");
+  log("패널 배치 완료: 사이드 시트(키패드·인스펙터·코파일럿) + 좌측 네비게이터 + 플로팅(유튜브·타임라인·키보드)");
 }
 
 /**
@@ -2368,20 +2592,19 @@ function createCopilotPanelIfReady(): void {
 }
 
 function syncFileUI(): void {
-  const nameElement = document.getElementById("file-name");
-  const dirtyElement = document.getElementById("file-dirty");
-  if (!nameElement || !dirtyElement) return;
-
+  // Phase A: the document title and dirty state live in the top bar
+  // now (the old #file-name / #file-dirty spans are gone).
   if (!fileState) {
-    nameElement.textContent = "";
-    dirtyElement.textContent = "";
+    topBarHandle?.setTitle("제목 없는 악보");
+    topBarHandle?.setDirty(false);
+    topBarHandle?.setSaveStatus("saved");
     return;
   }
 
-  nameElement.textContent = fileState.fileName ?? "제목 없는 악보";
-  dirtyElement.textContent = isDirty(fileState, session)
-    ? "● 저장 안 됨"
-    : "저장됨";
+  const dirty = isDirty(fileState, session);
+  topBarHandle?.setTitle(fileState.fileName ?? "제목 없는 악보");
+  topBarHandle?.setDirty(dirty);
+  topBarHandle?.setSaveStatus(dirty ? "unsaved" : "saved");
 }
 
 function writeRecoverySnapshot(): void {
@@ -3035,10 +3258,11 @@ async function init(): Promise<void> {
   await loadScore(selector.value);
   createShellIfReady();
   createCopilotPanelIfReady();
+  createWorkspaceShellIfReady();
   recentEntries = loadRecentEntries();
   createFilesPanelIfReady();
   createYoutubePanelIfReady();
-  floatPanelsIfReady();
+  placePanelsIfReady();
   pwaWiring = createPwaWiring({
     onStateChange: () => {
       syncShell();
@@ -3057,8 +3281,6 @@ $<HTMLSelectElement>("score-select").addEventListener(
   },
 );
 
-$("btn-pdf").addEventListener("click", () => window.print());
-
 $("btn-toggle-ref").addEventListener("click", () => {
   document.body.classList.toggle("ref-open");
 });
@@ -3066,25 +3288,6 @@ $("btn-toggle-devtools").addEventListener("click", () => {
   document.body.classList.toggle("devtools-open");
 });
 
-$("btn-export-midi").addEventListener("click", () => {
-  handleExportMidi();
-});
-$("btn-export-png").addEventListener("click", () => {
-  void handleExportPng();
-});
-
-$("btn-file-open").addEventListener("click", () => {
-  void handleFileOpen();
-});
-$("btn-file-save").addEventListener("click", () => {
-  void handleFileSave();
-});
-$("btn-file-save-as").addEventListener("click", () => {
-  void handleFileSaveAs();
-});
-$("btn-file-new").addEventListener("click", () => {
-  void handleFileNew();
-});
 $("file-open-input").addEventListener("change", (event) => {
   const input = event.target as HTMLInputElement;
   const file = input.files?.[0];

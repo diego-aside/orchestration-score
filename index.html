@@ -82,52 +82,23 @@
       line-height: 18px;
     }
 
-    #toolbar {
-      display: flex;
-      flex: none;
-      align-items: center;
-      gap: 6px;
-      min-width: 0;
-      padding: 4px 10px;
-      border-bottom: 1px solid var(--chrome-line);
-      background: var(--chrome-light);
-    }
-
-    #toolbar button {
-      padding: 2px 9px;
-      font-size: 12px;
-    }
-
-    .toolbar-group {
-      display: flex;
-      align-items: center;
-      gap: 4px;
-    }
-
-    .toolbar-file-meta {
-      display: flex;
-      align-items: center;
-      gap: 6px;
-      min-width: 0;
-      margin-right: auto;
-    }
-
-    #file-name {
-      overflow: hidden;
-      max-width: 220px;
-      font-weight: bold;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-    }
-
-    #file-dirty {
-      color: #b00020;
-      white-space: nowrap;
-    }
-
-    #shell-ribbon {
+    /* Workspace shell hosts (Phase A): the old toolbar row is gone;
+       file actions live in the menu bar, panel toggles in the pill
+       toolbar, the document title in the top bar. */
+    #top-bar,
+    #menu-bar,
+    #pill-toolbar,
+    #status-bar {
       flex: none;
       min-width: 0;
+    }
+
+    /* Phase A: the old ribbon and status mounts stay in the DOM so
+       shell.ts keeps working, but they are never shown — shell.ts
+       clears the hidden attribute at render, so CSS must hide them. */
+    #shell-ribbon,
+    #shell-status {
+      display: none !important;
     }
 
     #score-tabs {
@@ -189,11 +160,22 @@
       background: var(--chrome);
     }
 
-    #shell-keypad {
-      width: 200px;
+    #left-rail {
+      width: 240px;
       min-width: 0;
       flex: none;
       overflow-y: auto;
+      border-right: 1px solid var(--chrome-line);
+      background: var(--ws-colors-surface-container-low, #f8fafd);
+    }
+
+    body.ws-rail-closed #left-rail { display: none; }
+
+    .ws-rail-title {
+      padding: 12px 12px 4px;
+      color: var(--ws-colors-on-surface-variant, #444746);
+      font-size: 12px;
+      font-weight: bold;
     }
 
     .canvas-column {
@@ -217,15 +199,24 @@
       box-shadow: 0 2px 10px rgba(0, 0, 0, 0.35);
     }
 
-    .right-dock {
-      display: flex;
+    #right-sheet {
       flex: none;
-      flex-direction: column;
-      gap: 6px;
       width: 320px;
       min-width: 0;
       min-height: 0;
-      overflow-y: auto;
+      overflow: hidden;
+      border-left: 1px solid var(--chrome-line);
+      background: var(--ws-colors-surface, #fff);
+    }
+
+    body.ws-sheet-closed #right-sheet { display: none; }
+
+    /* Panels moved into the side sheet fill the tab panel. */
+    #right-sheet #shell-keypad,
+    #right-sheet #shell-inspector,
+    #right-sheet #copilot-panel {
+      width: auto;
+      height: 100%;
     }
 
     #shell-inspector,
@@ -892,9 +883,6 @@
 
     .kb-black:active { background: var(--accent); }
 
-    /* Panels are floating: the dock containers are empty. */
-    body.floating-panels .right-dock { display: none; }
-
     .pwa-update-banner {
       display: flex;
       align-items: center;
@@ -1047,9 +1035,10 @@
       }
 
       body > *:not(main):not(script),
-      main > #shell-keypad,
-      main > .right-dock,
-      main > #ref-drawer {
+      main > #left-rail,
+      main > #right-sheet,
+      main > #ref-drawer,
+      #panel-sources {
         display: none !important;
       }
 
@@ -1087,48 +1076,343 @@
         page-break-inside: avoid;
       }
     }
+    /* Phase A Workspace shell components. Tokens come from theme.ts
+       (injected at runtime as --ws-*); fallbacks keep first paint sane. */
+    .ws-topbar {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      height: 64px;
+      padding: 0 16px;
+      border-bottom: 1px solid var(--ws-colors-outline-variant, #c4c7c5);
+      background: var(--ws-colors-surface, #fff);
+    }
+
+    .ws-topbar-product,
+    .ws-topbar-title {
+      font-size: 18px;
+      line-height: 24px;
+      color: var(--ws-colors-on-surface, #1f1f1f);
+      white-space: nowrap;
+    }
+
+    .ws-topbar-title {
+      overflow: hidden;
+      max-width: 320px;
+      text-overflow: ellipsis;
+    }
+
+    .ws-topbar-dirty {
+      color: var(--ws-colors-error, #b3261e);
+      font-size: 12px;
+      white-space: nowrap;
+    }
+
+    .ws-topbar-save-status {
+      color: var(--ws-colors-on-surface-variant, #444746);
+      font-size: 12px;
+      white-space: nowrap;
+    }
+
+    .ws-topbar-spacer { flex: 1; min-width: 0; }
+
+    .ws-topbar button {
+      height: 40px;
+      padding: 0 16px;
+      border: 0;
+      border-radius: 20px;
+      font-size: 14px;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+
+    .ws-topbar button:disabled { opacity: 0.45; cursor: default; }
+
+    .ws-topbar-new-file {
+      color: var(--ws-colors-on-secondary-container, #001d35);
+      background: var(--ws-colors-secondary-container, #c2e7ff);
+    }
+
+    .ws-topbar-share {
+      padding: 0 24px !important;
+      color: var(--ws-colors-on-primary, #fff);
+      background: var(--ws-colors-primary, #1565c0);
+    }
+
+    .ws-topbar-history,
+    .ws-topbar-comments {
+      padding: 0 12px;
+      color: var(--ws-colors-on-surface, #1f1f1f);
+      background: transparent;
+    }
+
+    .ws-menu-bar {
+      position: relative;
+      display: flex;
+      align-items: center;
+      gap: 2px;
+      height: 32px;
+      padding: 0 8px;
+      border-bottom: 1px solid var(--ws-colors-outline-variant, #c4c7c5);
+      background: var(--ws-colors-surface, #fff);
+    }
+
+    .ws-menu-bar-button {
+      height: 28px;
+      padding: 0 10px;
+      border: 0;
+      border-radius: 6px;
+      font-size: 14px;
+      color: var(--ws-colors-on-surface, #1f1f1f);
+      background: transparent;
+      cursor: pointer;
+    }
+
+    .ws-menu-bar-button:hover,
+    .ws-menu-bar-button[aria-expanded="true"] {
+      background: var(--ws-colors-surface-container, #f0f4f9);
+    }
+
+    .ws-menu-bar-dropdown,
+    .ws-menu-bar-submenu {
+      position: absolute;
+      z-index: 50;
+      min-width: 220px;
+      padding: 6px 0;
+      border: 1px solid var(--ws-colors-outline-variant, #c4c7c5);
+      border-radius: 8px;
+      background: var(--ws-colors-surface, #fff);
+      box-shadow: 0 4px 16px rgba(0, 0, 0, 0.18);
+      list-style: none;
+    }
+
+    .ws-menu-bar-submenu { top: 0; left: 100%; }
+
+    .ws-menu-bar-item {
+      display: block;
+      width: 100%;
+      padding: 8px 16px;
+      border: 0;
+      font-size: 14px;
+      text-align: left;
+      color: var(--ws-colors-on-surface, #1f1f1f);
+      background: transparent;
+      cursor: pointer;
+    }
+
+    .ws-menu-bar-item:hover { background: var(--ws-colors-surface-container, #f0f4f9); }
+    .ws-menu-bar-item:disabled { opacity: 0.45; cursor: default; }
+
+    #pill-toolbar {
+      padding: 8px 16px 0;
+      background: var(--ws-colors-surface, #fff);
+    }
+
+    .ws-pill-toolbar {
+      position: relative;
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      height: 48px;
+      padding: 0 12px;
+      border-radius: 24px;
+      background: var(--ws-colors-surface-container, #f0f4f9);
+      overflow: hidden;
+    }
+
+    .ws-pill-toolbar-group {
+      display: flex;
+      align-items: center;
+      gap: 2px;
+      flex: none;
+    }
+
+    .ws-pill-toolbar-group + .ws-pill-toolbar-group {
+      margin-left: 4px;
+      padding-left: 8px;
+      border-left: 1px solid var(--ws-colors-outline-variant, #c4c7c5);
+    }
+
+    .ws-pill-toolbar-button,
+    .ws-pill-toolbar-more {
+      min-width: 40px;
+      height: 40px;
+      padding: 0 8px;
+      border: 0;
+      border-radius: 20px;
+      font-size: 12px;
+      color: var(--ws-colors-on-surface, #1f1f1f);
+      background: transparent;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+
+    .ws-pill-toolbar-button:hover,
+    .ws-pill-toolbar-more:hover {
+      background: rgba(0, 0, 0, 0.06);
+    }
+
+    .ws-pill-toolbar-button[aria-pressed="true"] {
+      color: var(--ws-colors-on-primary-container, #041e49);
+      background: var(--ws-colors-primary-container, #d3e3fd);
+    }
+
+    .ws-pill-toolbar-button:disabled { opacity: 0.45; cursor: default; }
+
+    .ws-pill-toolbar-overflow {
+      position: absolute;
+      z-index: 50;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      min-width: 200px;
+      padding: 6px;
+      border: 1px solid var(--ws-colors-outline-variant, #c4c7c5);
+      border-radius: 8px;
+      background: var(--ws-colors-surface, #fff);
+      box-shadow: 0 4px 16px rgba(0, 0, 0, 0.18);
+    }
+
+    .ws-side-sheet {
+      display: flex;
+      flex-direction: column;
+      height: 100%;
+      background: var(--ws-colors-surface, #fff);
+    }
+
+    .ws-side-sheet-header {
+      display: flex;
+      flex: none;
+      align-items: center;
+      gap: 4px;
+      padding: 8px;
+      border-bottom: 1px solid var(--ws-colors-outline-variant, #c4c7c5);
+    }
+
+    .ws-side-sheet-tabs {
+      display: flex;
+      flex: 1;
+      gap: 2px;
+      min-width: 0;
+    }
+
+    .ws-side-sheet-tab {
+      padding: 6px 12px;
+      border: 0;
+      border-radius: 16px;
+      font-size: 13px;
+      color: var(--ws-colors-on-surface, #1f1f1f);
+      background: transparent;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+
+    .ws-side-sheet-tab[aria-selected="true"] {
+      font-weight: bold;
+      color: var(--ws-colors-on-primary-container, #041e49);
+      background: var(--ws-colors-primary-container, #d3e3fd);
+    }
+
+    .ws-side-sheet-close {
+      flex: none;
+      padding: 6px 10px;
+      border: 0;
+      border-radius: 16px;
+      font-size: 13px;
+      background: transparent;
+      cursor: pointer;
+    }
+
+    .ws-side-sheet-body {
+      flex: 1;
+      min-height: 0;
+      overflow-y: auto;
+    }
+
+    .ws-side-sheet-panel { min-height: 0; }
+
+    .ws-statusbar {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      height: 32px;
+      padding: 0 12px;
+      border-top: 1px solid var(--ws-colors-outline-variant, #c4c7c5);
+      font-size: 12px;
+      color: var(--ws-colors-on-surface-variant, #444746);
+      background: var(--ws-colors-surface-container, #f0f4f9);
+    }
+
+    .ws-statusbar-segments {
+      display: flex;
+      flex: 1;
+      gap: 16px;
+      min-width: 0;
+      overflow: hidden;
+      white-space: nowrap;
+    }
+
+    .ws-statusbar-segment {
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .ws-statusbar-controls {
+      display: flex;
+      flex: none;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .ws-statusbar-controls button {
+      padding: 2px 8px;
+      border: 0;
+      border-radius: 4px;
+      font-size: 12px;
+      background: transparent;
+      cursor: pointer;
+    }
+
+    .ws-statusbar-controls button:hover {
+      background: rgba(0, 0, 0, 0.06);
+    }
+
+    .ws-statusbar-controls button:disabled { opacity: 0.45; cursor: default; }
+
+    .ws-statusbar-zoom-slider { width: 120px; }
+
+    @media (max-width: 900px) {
+      .ws-topbar-product { display: none; }
+      .ws-topbar-title { max-width: 140px; }
+      .ws-topbar button { padding: 0 12px; }
+
+      #left-rail,
+      #right-sheet { display: none; }
+
+      body:not(.ws-rail-closed) #left-rail,
+      body:not(.ws-sheet-closed) #right-sheet {
+        position: fixed;
+        z-index: 40;
+        top: 144px;
+        bottom: 32px;
+        display: block;
+        width: 320px;
+        max-width: calc(100vw - 32px);
+        box-shadow: 0 4px 16px rgba(0, 0, 0, 0.25);
+        background: var(--ws-colors-surface, #fff);
+      }
+
+      body:not(.ws-rail-closed) #left-rail { left: 0; }
+      body:not(.ws-sheet-closed) #right-sheet { right: 0; }
+    }
   </style>
 </head>
 <body>
   <div id="banner">전사 초안 — 검수 전 (DRAFT)</div>
 
-  <div id="toolbar">
-    <div class="toolbar-group">
-      <button id="btn-file-open" type="button">열기</button>
-      <button id="btn-file-save" type="button">저장</button>
-      <button id="btn-file-save-as" type="button">다른 이름 저장</button>
-      <button id="btn-file-new" type="button">새로 만들기</button>
-    </div>
-
-    <div class="toolbar-file-meta">
-      <span id="file-name"></span>
-      <span id="file-dirty"></span>
-    </div>
-
-    <div class="toolbar-group">
-      <button id="btn-pdf" type="button">PDF 출력</button>
-      <button id="btn-export-midi" type="button">MIDI 내보내기</button>
-      <button id="btn-export-png" type="button">PNG 내보내기</button>
-    </div>
-
-    <div class="toolbar-group">
-      <button id="btn-toggle-ref" type="button">원본 스캔</button>
-      <button id="btn-toggle-devtools" type="button">개발자 도구</button>
-    </div>
-
-    <div class="toolbar-group">
-      <button id="btn-toggle-keypad" class="toolbar-toggle" type="button" aria-pressed="true">키패드</button>
-      <button id="btn-toggle-inspector" class="toolbar-toggle" type="button" aria-pressed="true">인스펙터</button>
-      <button id="btn-toggle-copilot" class="toolbar-toggle" type="button" aria-pressed="true">코파일럿</button>
-      <button id="btn-toggle-youtube" class="toolbar-toggle" type="button" aria-pressed="true">유튜브 초안</button>
-      <button id="btn-toggle-navigator" class="toolbar-toggle" type="button" aria-pressed="true">네비게이터</button>
-      <button id="btn-toggle-timeline" class="toolbar-toggle" type="button" aria-pressed="true">타임라인</button>
-      <button id="btn-toggle-keyboard" class="toolbar-toggle" type="button" aria-pressed="true">키보드</button>
-      <button id="btn-score-only" type="button">악보만 보기</button>
-    </div>
-
-    <input type="file" id="file-open-input" accept=".musicxml,.xml" hidden />
-  </div>
+  <div id="top-bar"></div>
+  <div id="menu-bar"></div>
+  <div id="pill-toolbar"></div>
 
   <div id="shell-ribbon"></div>
 
@@ -1138,6 +1422,8 @@
       <option value="/present-b1-2.musicxml">1-2마디 (present-b1-2)</option>
       <option value="/satb-bars31-57.musicxml">31-57마디 (satb-bars31-57, 3파트)</option>
     </select>
+    <button id="btn-toggle-ref" type="button">원본 스캔</button>
+    <button id="btn-toggle-devtools" type="button">개발자 도구</button>
   </div>
 
   <div id="file-row">
@@ -1146,29 +1432,37 @@
   </div>
 
   <main>
-    <div id="shell-keypad"></div>
+    <div id="left-rail">
+      <div class="ws-rail-title">네비게이터</div>
+      <div id="navigator-host"></div>
+    </div>
 
     <div class="canvas-column">
       <div id="osmd"></div>
     </div>
 
-    <div class="right-dock">
-      <div id="shell-inspector"></div>
-      <div id="copilot-panel"></div>
-      <div id="youtube-row">
-        <div id="youtube-panel"></div>
-      </div>
-    </div>
+    <div id="right-sheet"></div>
 
     <div id="ref-drawer">
       <img id="ref" src="/reference-p1.png" alt="원본 스캔 1쪽" />
     </div>
   </main>
 
+  <div id="panel-sources" hidden>
+    <div id="shell-keypad"></div>
+    <div id="shell-inspector"></div>
+    <div id="copilot-panel"></div>
+    <div id="youtube-row">
+      <div id="youtube-panel"></div>
+    </div>
+  </div>
+
   <div id="pwa-update-banner" class="pwa-update-banner" hidden>
     <span>새 버전을 사용할 수 있습니다.</span>
     <button id="pwa-update-apply" class="pwa-update-apply" type="button">업데이트 적용</button>
   </div>
+
+  <div id="status-bar"></div>
 
   <div id="shell-status"></div>
 
@@ -1189,6 +1483,8 @@
     </p>
     <pre id="log"></pre>
   </section>
+
+  <input type="file" id="file-open-input" accept=".musicxml,.xml" hidden />
 
   <script type="module" src="/src/main.ts"></script>
 </body>
