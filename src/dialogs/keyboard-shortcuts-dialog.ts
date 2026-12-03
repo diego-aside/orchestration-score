@@ -60,7 +60,7 @@ function shortcutSections(modifier: string): ShortcutSection[] {
         { keys: ":", description: "겹점" },
         { keys: "#", description: "샾" },
         { keys: "-", description: "플랫" },
-        { keys: "N", description: "내추럴" },
+        { keys: "N", description: "제자리표" },
         { keys: "Space", description: "쉼표" },
       ],
     },

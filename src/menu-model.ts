@@ -567,8 +567,8 @@ export function menuModel(): Menu[] {
         {
           id: "insert-lyrics",
           label: "가사",
-          action: "noop",
-          enabledWhen: "always",
+          action: "addLyric",
+          enabledWhen: "hasSelection",
         },
         {
           id: "insert-chord-symbol",

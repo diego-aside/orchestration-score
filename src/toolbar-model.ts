@@ -185,7 +185,7 @@ export function toolbarGroups(): ToolbarGroup[] {
       priority: 5,
       items: [
         button("text", "텍스트", "noop"),
-        button("lyrics", "가사", "noop"),
+        button("lyrics", "가사", "addLyric", "hasSelection"),
         button("chord-symbol", "코드 기호", "noop"),
       ],
     },

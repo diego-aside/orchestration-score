@@ -699,7 +699,7 @@ test("status describes note selection, caret, revision, validation, and zoom", (
     "caret",
   ).text;
 
-  assert.match(selectionStatus, /^선택: 음표/);
+  assert.match(selectionStatus, /^음표/);
   assert.match(
     selectionStatus,
     new RegExp(`${location.idParts.measureNumber}마디`),
@@ -707,7 +707,7 @@ test("status describes note selection, caret, revision, validation, and zoom", (
   assert.match(
     caretStatus,
     new RegExp(
-      `입력: ${location.idParts.partId} ` +
+      `${location.idParts.partId} ` +
         `${location.idParts.measureNumber}마디`,
     ),
   );
@@ -721,7 +721,7 @@ test("status describes note selection, caret, revision, validation, and zoom", (
   assert.match(caretStatus, /4분음표/);
   assert.equal(
     statusById(segments, "revision").text,
-    `변경 ${session.revision}회`,
+    `${session.revision}회`,
   );
   assert.equal(
     statusById(segments, "validation").text,
@@ -745,15 +745,15 @@ test("status reports no selection and input off for null state", () => {
 
   assert.equal(
     statusById(segments, "selection").text,
-    "선택 없음",
+    "없음",
   );
   assert.equal(
     statusById(segments, "caret").text,
-    "입력 꺼짐",
+    "꺼짐",
   );
   assert.equal(
     statusById(segments, "duration").text,
-    "음가 —",
+    "—",
   );
 });
 

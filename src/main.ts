@@ -2212,7 +2212,7 @@ let panelToggles: Record<string, boolean> = {};
 
 const STATUS_LABELS: Record<string, string> = {
   selection: "선택",
-  caret: "캐럿",
+  caret: "입력",
   duration: "길이",
   revision: "수정",
   validation: "검증",

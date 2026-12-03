@@ -432,7 +432,7 @@ export const KEYPAD_BUTTONS: readonly KeypadButton[] = [
   },
   {
     id: "keypad-natural",
-    label: "내추럴",
+    label: "제자리표",
     key: "n",
     action: "inputNatural",
   },
@@ -1071,14 +1071,14 @@ export function buildStatusSegments(
     },
     {
       id: "revision",
-      text: `변경 ${input.revision}회`,
+      text: `${input.revision}회`,
     },
     {
       id: "validation",
       text:
         input.knownViolations > 0
           ? `${input.knownViolations}개 문제 있음`
-          : "악보 검사 통과",
+          : "통과",
     },
     {
       id: "zoom",
@@ -1103,7 +1103,7 @@ function noteTypeKo(type: string): string {
 function statusSelection(
   selection: Selection | null,
 ): string {
-  if (!selection) return "선택 없음";
+  if (!selection) return "없음";
 
   switch (selection.type) {
     case "note":
@@ -1116,34 +1116,34 @@ function statusSelection(
           : "쉼표";
       const parsed = parseStableItemId(selection.target);
       return parsed
-        ? `선택: ${kind} · ${parsed.partId} ${parsed.measureNumber}마디 · ${parsed.staff}보표 ${parsed.voice}성부`
-        : `선택: ${kind}`;
+        ? `${kind} · ${parsed.partId} ${parsed.measureNumber}마디 · ${parsed.staff}보표 ${parsed.voice}성부`
+        : `${kind}`;
     }
 
     case "measure":
-      return `선택: ${selection.partId} ${selection.measureNumber}마디`;
+      return `${selection.partId} ${selection.measureNumber}마디`;
 
     case "range":
       return (
-        `선택: 구간 ${selection.partId} ` +
+        `구간 ${selection.partId} ` +
         `${selection.startMeasureNumber}–` +
         `${selection.endMeasureNumber}마디 ` +
         `· ${selection.staff}보표 ${selection.voice}성부`
       );
 
     case "part":
-      return `선택: 파트 ${selection.partId}`;
+      return `파트 ${selection.partId}`;
   }
 }
 
 function statusCaret(
   inputState: InputState | null,
 ): string {
-  if (!inputState) return "입력 꺼짐";
+  if (!inputState) return "꺼짐";
 
   const caret = inputState.caret;
   return (
-    `입력: ${caret.partId} ${caret.measureNumber}마디 ` +
+    `${caret.partId} ${caret.measureNumber}마디 ` +
     `· ${caret.staff}보표 ${caret.voice}성부 ` +
     `· ${noteTypeKo(inputState.currentType)}`
   );
@@ -1152,7 +1152,7 @@ function statusCaret(
 function statusDuration(
   inputState: InputState | null,
 ): string {
-  if (!inputState) return "음가 —";
+  if (!inputState) return "—";
 
   const parts: string[] = [noteTypeKo(inputState.currentType)];
 
@@ -1270,11 +1270,11 @@ export function createShell(
   let canRedo = false;
   let selectionIndex: DocumentIndex | null = null;
   let statusSegments: StatusSegment[] = [
-    { id: "selection", text: "선택 없음" },
-    { id: "caret", text: "입력 꺼짐" },
+    { id: "selection", text: "없음" },
+    { id: "caret", text: "꺼짐" },
     { id: "duration", text: "4분음표" },
-    { id: "revision", text: "변경 0회" },
-    { id: "validation", text: "악보 검사 통과" },
+    { id: "revision", text: "0회" },
+    { id: "validation", text: "통과" },
     { id: "zoom", text: "100%" },
   ];
   const disposers: Array<() => void> = [];
