@@ -265,3 +265,55 @@ test("destroy()는 호스트에서 대화상자를 제거한다", () => {
   dialog.destroy();
   assert.equal(host.contains(dialog.element), false);
 });
+
+test("악기를 바꾸면 직접 고치지 않은 이름이 함께 바뀐다", () => {
+  const { dialog } = createDialog();
+  dialog.open();
+
+  const row = requiredElement(dialog.element, ".ssd-part-row");
+  const select = requiredElement<HTMLSelectElement>(
+    row,
+    ".ssd-part-instrument",
+  );
+  const nameInput = requiredElement<HTMLInputElement>(row, ".ssd-part-name");
+
+  assert.equal(select.value, "piano");
+  assert.equal(nameInput.value, "피아노");
+
+  select.value = "flute";
+  select.dispatchEvent(new Event("change", { bubbles: true }));
+
+  assert.equal(nameInput.value, "플루트");
+  assert.equal(
+    requiredElement(dialog.element, ".ssd-part-summary").textContent,
+    "",
+  );
+
+  dialog.destroy();
+});
+
+test("이름을 직접 적은 별칭은 악기를 바꿔도 유지되고 요약을 보여준다", () => {
+  const { dialog } = createDialog();
+  dialog.open();
+
+  const row = requiredElement(dialog.element, ".ssd-part-row");
+  const select = requiredElement<HTMLSelectElement>(
+    row,
+    ".ssd-part-instrument",
+  );
+  const nameInput = requiredElement<HTMLInputElement>(row, ".ssd-part-name");
+
+  nameInput.value = "주선율";
+  nameInput.dispatchEvent(new Event("input", { bubbles: true }));
+
+  select.value = "flute";
+  select.dispatchEvent(new Event("change", { bubbles: true }));
+
+  assert.equal(nameInput.value, "주선율");
+  assert.equal(
+    requiredElement(dialog.element, ".ssd-part-summary").textContent,
+    "플루트 파트의 표시 이름은 '주선율'입니다.",
+  );
+
+  dialog.destroy();
+});

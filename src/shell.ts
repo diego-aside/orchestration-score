@@ -372,73 +372,73 @@ export interface KeypadButton {
 export const KEYPAD_BUTTONS: readonly KeypadButton[] = [
   {
     id: "keypad-whole",
-    label: "Whole",
+    label: "온음표",
     key: "6",
     action: "inputDuration:whole",
   },
   {
     id: "keypad-half",
-    label: "Half",
+    label: "2분음표",
     key: "5",
     action: "inputDuration:half",
   },
   {
     id: "keypad-quarter",
-    label: "Quarter",
+    label: "4분음표",
     key: "4",
     action: "inputDuration:quarter",
   },
   {
     id: "keypad-eighth",
-    label: "Eighth",
+    label: "8분음표",
     key: "3",
     action: "inputDuration:eighth",
   },
   {
     id: "keypad-16th",
-    label: "16th",
+    label: "16분음표",
     key: "2",
     action: "inputDuration:16th",
   },
   {
     id: "keypad-32nd",
-    label: "32nd",
+    label: "32분음표",
     key: "1",
     action: "inputDuration:32nd",
   },
   {
     id: "keypad-dot",
-    label: "Dot",
+    label: "점",
     key: DOT_KEY,
     action: "inputDot",
   },
   {
     id: "keypad-double-dot",
-    label: "Double dot",
+    label: "겹점",
     key: DOUBLE_DOT_KEY,
     action: "inputDoubleDot",
   },
   {
     id: "keypad-sharp",
-    label: "Sharp",
+    label: "샾",
     key: "#",
     action: "inputSharp",
   },
   {
     id: "keypad-flat",
-    label: "Flat",
+    label: "플랫",
     key: "-",
     action: "inputFlat",
   },
   {
     id: "keypad-natural",
-    label: "Natural",
+    label: "내추럴",
     key: "n",
     action: "inputNatural",
   },
   {
     id: "keypad-rest",
-    label: "Rest",
+    label: "쉼표",
     key: " ",
     action: "inputRest",
   },
@@ -454,9 +454,9 @@ export function keypadButtons(): KeypadButton[] {
  * so their key is "" and main.ts dispatches them by action.
  */
 export const KEYPAD_EDIT_BUTTONS: readonly KeypadButton[] = [
-  { id: "keypad-delete", label: "Delete", key: "", action: "editDelete" },
-  { id: "keypad-undo", label: "Undo", key: "", action: "editUndo" },
-  { id: "keypad-redo", label: "Redo", key: "", action: "editRedo" },
+  { id: "keypad-delete", label: "삭제", key: "", action: "editDelete" },
+  { id: "keypad-undo", label: "실행 취소", key: "", action: "editUndo" },
+  { id: "keypad-redo", label: "다시 실행", key: "", action: "editRedo" },
 ] as const;
 
 /*
@@ -469,7 +469,7 @@ export const KEYPAD_VOICE_BUTTONS: readonly KeypadButton[] = [
   { id: "keypad-voice-2", label: "2", key: "", action: "inputVoice:2" },
   { id: "keypad-voice-3", label: "3", key: "", action: "inputVoice:3" },
   { id: "keypad-voice-4", label: "4", key: "", action: "inputVoice:4" },
-  { id: "keypad-voice-all", label: "All", key: "", action: "inputVoiceAll" },
+  { id: "keypad-voice-all", label: "전체", key: "", action: "inputVoiceAll" },
 ] as const;
 
 export function findKeypadButton(
@@ -683,20 +683,20 @@ function buildEventInspector(
   const rows: InspectorRow[] = [
     {
       key: "pitch",
-      label: "Pitch",
+      label: "음높이",
       value: pitched
         ? absolutePitchName(
             item.step,
             item.alter,
             item.octave,
           )
-        : "rest",
+        : "쉼표",
       editable: pitched,
       command: pitched ? "SetPitch" : undefined,
     },
     {
       key: "alter",
-      label: "Accidental",
+      label: "임시표",
       value: pitched
         ? accidentalLabel(item.alter)
         : "—",
@@ -705,7 +705,7 @@ function buildEventInspector(
     },
     {
       key: "duration",
-      label: "Duration",
+      label: "음가",
       value: durationDescription(
         item.type,
         item.dots ?? 0,
@@ -717,32 +717,32 @@ function buildEventInspector(
     },
     {
       key: "voice",
-      label: "Voice",
+      label: "성부",
       value: String(location.idParts.voice),
       editable: false,
     },
     {
       key: "staff",
-      label: "Staff",
+      label: "보표",
       value: String(location.idParts.staff),
       editable: false,
     },
     {
       key: "measure",
-      label: "Measure",
+      label: "마디",
       value: location.idParts.measureNumber,
       editable: false,
     },
     {
       key: "part",
-      label: "Part",
+      label: "파트",
       value: location.idParts.partId,
       editable: false,
     },
     {
       key: "chord",
-      label: "Chord membership",
-      value: chordSize > 1 ? `chord of ${chordSize}` : "single event",
+      label: "화음",
+      value: chordSize > 1 ? `화음 ${chordSize}개` : "단일 음표",
       editable: false,
     },
   ];
@@ -754,14 +754,14 @@ function buildEventInspector(
   if (lyric !== undefined) {
     rows.push({
       key: "lyric",
-      label: "Lyric",
+      label: "가사",
       value: lyric,
       editable: false,
     });
   }
 
   return {
-    title: item.rest ? "Rest" : chordSize > 1 ? "Chord note" : "Note",
+    title: item.rest ? "쉼표" : chordSize > 1 ? "화음 음표" : "음표",
     rows,
   };
 }
@@ -778,19 +778,19 @@ function buildMeasureInspector(
   const lanes = laneDescription(locations);
 
   return {
-    title: "Measure",
+    title: "마디",
     rows: [
-      readOnlyRow("part", "Part", selection.partId),
+      readOnlyRow("part", "파트", selection.partId),
       readOnlyRow(
         "measures",
-        "Measures",
+        "마디",
         selection.measureNumber,
       ),
-      readOnlyRow("staff", "Staff", lanes.staff),
-      readOnlyRow("voice", "Voice", lanes.voice),
+      readOnlyRow("staff", "보표", lanes.staff),
+      readOnlyRow("voice", "성부", lanes.voice),
       readOnlyRow(
         "item-count",
-        "Items",
+        "항목 수",
         String(locations.length),
       ),
     ],
@@ -814,12 +814,12 @@ function buildRangeInspector(
   );
 
   return {
-    title: "Range",
+    title: "구간",
     rows: [
-      readOnlyRow("part", "Part", selection.partId),
+      readOnlyRow("part", "파트", selection.partId),
       readOnlyRow(
         "measures",
-        "Measures",
+        "마디",
         selection.startMeasureNumber ===
           selection.endMeasureNumber
           ? selection.startMeasureNumber
@@ -827,17 +827,17 @@ function buildRangeInspector(
       ),
       readOnlyRow(
         "staff",
-        "Staff",
+        "보표",
         String(selection.staff),
       ),
       readOnlyRow(
         "voice",
-        "Voice",
+        "성부",
         String(selection.voice),
       ),
       readOnlyRow(
         "item-count",
-        "Items",
+        "항목 수",
         String(locations.length),
       ),
     ],
@@ -859,19 +859,19 @@ function buildPartInspector(
   const lanes = laneDescription(locations);
 
   return {
-    title: "Part",
+    title: "파트",
     rows: [
-      readOnlyRow("part", "Part", selection.partId),
+      readOnlyRow("part", "파트", selection.partId),
       readOnlyRow(
         "measures",
-        "Measures",
+        "마디",
         String(measures.size),
       ),
-      readOnlyRow("staff", "Staff", lanes.staff),
-      readOnlyRow("voice", "Voice", lanes.voice),
+      readOnlyRow("staff", "보표", lanes.staff),
+      readOnlyRow("voice", "성부", lanes.voice),
       readOnlyRow(
         "item-count",
-        "Items",
+        "항목 수",
         String(locations.length),
       ),
     ],
@@ -1017,13 +1017,14 @@ function durationDescription(
   divisions: number | undefined,
 ): string {
   const base =
-    type ??
-    (divisions === undefined
-      ? "unknown"
-      : `${divisions} divisions`);
+    type !== undefined
+      ? noteTypeKo(type)
+      : divisions === undefined
+        ? "알 수 없음"
+        : `${divisions}분할`;
 
-  if (dots === 1) return `${base}, 1 dot`;
-  if (dots === 2) return `${base}, 2 dots`;
+  if (dots === 1) return `${base}, 점 1개`;
+  if (dots === 2) return `${base}, 점 2개`;
   return String(base);
 }
 
@@ -1070,16 +1071,14 @@ export function buildStatusSegments(
     },
     {
       id: "revision",
-      text: `rev ${input.revision}`,
+      text: `변경 ${input.revision}회`,
     },
     {
       id: "validation",
       text:
         input.knownViolations > 0
-          ? `${input.knownViolations} known ${
-              input.knownViolations === 1 ? "issue" : "issues"
-            }`
-          : "score valid",
+          ? `${input.knownViolations}개 문제 있음`
+          : "악보 검사 통과",
     },
     {
       id: "zoom",
@@ -1088,61 +1087,79 @@ export function buildStatusSegments(
   ];
 }
 
+const NOTE_TYPE_KO: Record<string, string> = {
+  whole: "온음표",
+  half: "2분음표",
+  quarter: "4분음표",
+  eighth: "8분음표",
+  "16th": "16분음표",
+  "32nd": "32분음표",
+};
+
+function noteTypeKo(type: string): string {
+  return NOTE_TYPE_KO[type] ?? type;
+}
+
 function statusSelection(
   selection: Selection | null,
 ): string {
-  if (!selection) return "no selection";
+  if (!selection) return "선택 없음";
 
   switch (selection.type) {
     case "note":
     case "chord":
     case "rest": {
+      const kind = selection.type === "note"
+        ? "음표"
+        : selection.type === "chord"
+          ? "화음"
+          : "쉼표";
       const parsed = parseStableItemId(selection.target);
       return parsed
-        ? `${selection.type} ${parsed}`
-        : `${selection.type} ${selection.target}`;
+        ? `선택: ${kind} · ${parsed.partId} ${parsed.measureNumber}마디 · ${parsed.staff}보표 ${parsed.voice}성부`
+        : `선택: ${kind}`;
     }
 
     case "measure":
-      return `measure ${selection.partId}:${selection.measureNumber}`;
+      return `선택: ${selection.partId} ${selection.measureNumber}마디`;
 
     case "range":
       return (
-        `range ${selection.partId}:` +
+        `선택: 구간 ${selection.partId} ` +
         `${selection.startMeasureNumber}–` +
-        `${selection.endMeasureNumber} ` +
-        `s${selection.staff} v${selection.voice}`
+        `${selection.endMeasureNumber}마디 ` +
+        `· ${selection.staff}보표 ${selection.voice}성부`
       );
 
     case "part":
-      return `part ${selection.partId}`;
+      return `선택: 파트 ${selection.partId}`;
   }
 }
 
 function statusCaret(
   inputState: InputState | null,
 ): string {
-  if (!inputState) return "input off";
+  if (!inputState) return "입력 꺼짐";
 
   const caret = inputState.caret;
   return (
-    `caret ${caret.partId}:${caret.measureNumber} ` +
-    `s${caret.staff} v${caret.voice} o${caret.onset}, ` +
-    inputState.currentType
+    `입력: ${caret.partId} ${caret.measureNumber}마디 ` +
+    `· ${caret.staff}보표 ${caret.voice}성부 ` +
+    `· ${noteTypeKo(inputState.currentType)}`
   );
 }
 
 function statusDuration(
   inputState: InputState | null,
 ): string {
-  if (!inputState) return "duration —";
+  if (!inputState) return "음가 —";
 
-  const parts: string[] = [inputState.currentType];
+  const parts: string[] = [noteTypeKo(inputState.currentType)];
 
   if (inputState.currentDots === 1) {
-    parts.push("1 dot");
+    parts.push("점 1개");
   } else if (inputState.currentDots === 2) {
-    parts.push("2 dots");
+    parts.push("점 2개");
   }
 
   if (inputState.pendingAlter === 1) {
@@ -1156,7 +1173,13 @@ function statusDuration(
   return parts.join(", ");
 }
 
-function parseStableItemId(id: string): string | null {
+function parseStableItemId(id: string): {
+  partId: string;
+  measureNumber: string;
+  staff: number;
+  voice: number;
+  onset: number;
+} | null {
   const parts = id.split(":");
   if (parts.length < 6) return null;
 
@@ -1168,12 +1191,23 @@ function parseStableItemId(id: string): string | null {
 
   if (!partId) return null;
 
-  return (
-    `${partId}:${parts[measureIndex]} ` +
-    `s${parts[staffIndex]} ` +
-    `v${parts[voiceIndex]} ` +
-    `o${parts[onsetIndex]}`
-  );
+  // id의 마디 부분은 마디 번호(measure.number) 문자열이다. 0부터 세는
+  // 인덱스가 아니므로 그대로 쓴다.
+  const measureNumber = parts[measureIndex] ?? "";
+  const staff = Number(parts[staffIndex]?.replace(/^s/, ""));
+  const voice = Number(parts[voiceIndex]?.replace(/^v/, ""));
+  const onset = Number(parts[onsetIndex]?.replace(/^o/, ""));
+
+  if (
+    measureNumber === "" ||
+    !Number.isInteger(staff) ||
+    !Number.isInteger(voice) ||
+    !Number.isInteger(onset)
+  ) {
+    return null;
+  }
+
+  return { partId, measureNumber, staff, voice, onset };
 }
 
 export interface ShellHosts {
@@ -1236,11 +1270,11 @@ export function createShell(
   let canRedo = false;
   let selectionIndex: DocumentIndex | null = null;
   let statusSegments: StatusSegment[] = [
-    { id: "selection", text: "no selection" },
-    { id: "caret", text: "input off" },
-    { id: "duration", text: "quarter" },
-    { id: "revision", text: "rev 0" },
-    { id: "validation", text: "score valid" },
+    { id: "selection", text: "선택 없음" },
+    { id: "caret", text: "입력 꺼짐" },
+    { id: "duration", text: "4분음표" },
+    { id: "revision", text: "변경 0회" },
+    { id: "validation", text: "악보 검사 통과" },
     { id: "zoom", text: "100%" },
   ];
   const disposers: Array<() => void> = [];
@@ -1364,7 +1398,7 @@ export function createShell(
       SHELL_CLASSES.panelHidden,
       !visible,
     );
-    dom.keypadToggle.textContent = visible ? "Hide" : "Show";
+    dom.keypadToggle.textContent = visible ? "숨기기" : "보이기";
     dom.keypadToggle.setAttribute(
       "aria-expanded",
       String(visible),
@@ -1420,8 +1454,8 @@ export function createShell(
       !visible,
     );
     dom.inspectorToggle.textContent = visible
-      ? "Hide"
-      : "Show";
+      ? "숨기기"
+      : "보이기";
     dom.inspectorToggle.setAttribute(
       "aria-expanded",
       String(visible),
@@ -1554,8 +1588,8 @@ function buildShellDom(hosts: ShellHosts): ShellDom {
     ribbonContent,
   );
 
-  const keypadHeader = panelHeader("Keypad");
-  const keypadToggle = panelToggle("Hide", "keypad");
+  const keypadHeader = panelHeader("키패드");
+  const keypadToggle = panelToggle("숨기기", "keypad");
   keypadHeader.appendChild(keypadToggle);
   const keypadEditRow = element(
     "div",
@@ -1576,9 +1610,9 @@ function buildShellDom(hosts: ShellHosts): ShellDom {
     keypadVoiceRow,
   );
 
-  const inspectorHeader = panelHeader("Inspector");
+  const inspectorHeader = panelHeader("속성");
   const inspectorToggle = panelToggle(
-    "Hide",
+    "숨기기",
     "inspector",
   );
   inspectorHeader.appendChild(inspectorToggle);
@@ -1640,7 +1674,7 @@ function renderInspectorModel(
     host.appendChild(
       textElement(
         "p",
-        "No selection",
+        "선택 없음",
         SHELL_CLASSES.inspectorEmpty,
       ),
     );

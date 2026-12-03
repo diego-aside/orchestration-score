@@ -6,6 +6,7 @@ import type {
   Part,
   Score,
 } from "./musicxml.ts";
+import { noteToRawXml } from "./musicxml.ts";
 import type {
   DocumentItemId,
   DocumentItemKind,
@@ -2397,6 +2398,12 @@ function insertNote(
   }
 
   const inserted = cloneNote(command.parameters.note);
+
+  // Input-created notes carry no source XML; attach a serialized form so
+  // raw-XML editors (lyrics, articulations) work on them too.
+  if (inserted.rawXml === undefined) {
+    inserted.rawXml = noteToRawXml(inserted);
+  }
 
   if (command.target.type === "event") {
     const location = resolveEvent(score, command.target.eventId);

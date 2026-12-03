@@ -541,10 +541,10 @@ test("rest inspector is titled Rest with a non-editable rest pitch row", () => {
   );
   assert.ok(model);
 
-  assert.equal(model.title, "Rest");
+  assert.equal(model.title, "쉼표");
   const pitch = model.rows.find((row) => row.key === "pitch");
   assert.ok(pitch);
-  assert.equal(pitch.value, "rest");
+  assert.equal(pitch.value, "쉼표");
   assert.equal(pitch.editable, false);
 });
 
@@ -567,7 +567,7 @@ test("measure inspector includes part and measure rows", () => {
   );
   assert.ok(model);
 
-  assert.equal(model.title, "Measure");
+  assert.equal(model.title, "마디");
   assert.equal(
     model.rows.find((row) => row.key === "part")?.value,
     location.idParts.partId,
@@ -699,34 +699,33 @@ test("status describes note selection, caret, revision, validation, and zoom", (
     "caret",
   ).text;
 
-  assert.match(selectionStatus, /^note /);
+  assert.match(selectionStatus, /^선택: 음표/);
   assert.match(
     selectionStatus,
-    new RegExp(location.idParts.measureNumber),
+    new RegExp(`${location.idParts.measureNumber}마디`),
   );
   assert.match(
     caretStatus,
     new RegExp(
-      `caret ${location.idParts.partId}:` +
-        `${location.idParts.measureNumber}`,
+      `입력: ${location.idParts.partId} ` +
+        `${location.idParts.measureNumber}마디`,
     ),
   );
   assert.match(
     caretStatus,
     new RegExp(
-      `s${location.idParts.staff} ` +
-        `v${location.idParts.voice} ` +
-        `o${location.idParts.onset}`,
+      `${location.idParts.staff}보표 ` +
+        `${location.idParts.voice}성부`,
     ),
   );
-  assert.match(caretStatus, /quarter/);
+  assert.match(caretStatus, /4분음표/);
   assert.equal(
     statusById(segments, "revision").text,
-    `rev ${session.revision}`,
+    `변경 ${session.revision}회`,
   );
   assert.equal(
     statusById(segments, "validation").text,
-    "2 known issues",
+    "2개 문제 있음",
   );
   assert.equal(
     statusById(segments, "zoom").text,
@@ -746,15 +745,15 @@ test("status reports no selection and input off for null state", () => {
 
   assert.equal(
     statusById(segments, "selection").text,
-    "no selection",
+    "선택 없음",
   );
   assert.equal(
     statusById(segments, "caret").text,
-    "input off",
+    "입력 꺼짐",
   );
   assert.equal(
     statusById(segments, "duration").text,
-    "duration —",
+    "음가 —",
   );
 });
 

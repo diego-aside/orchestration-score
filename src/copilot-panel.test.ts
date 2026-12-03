@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import test from 'node:test';
+import test, { afterEach, beforeEach } from 'node:test';
 
 import {
   DOMParser,
   XMLSerializer,
 } from '@xmldom/xmldom';
+import { JSDOM } from 'jsdom';
 
 import {
   buildCopilotContext,
@@ -19,6 +20,7 @@ import {
 import type { Selection } from './selection.ts';
 import {
   buildExampleActions,
+  createCopilotPanel,
   formatContextLine,
   formatPatchCard,
   parseSendInput,
@@ -378,4 +380,85 @@ test('parseSendInput accepts valid JSON that is not an object', () => {
   if (nullResult.ok) {
     assert.equal(nullResult.value, null);
   }
+});
+
+let dom: JSDOM;
+let host: HTMLElement;
+let scoreHost: HTMLElement;
+
+beforeEach(() => {
+  dom = new JSDOM(
+    '<!doctype html><html><body><div id="host"></div><div id="score" tabindex="0"></div></body></html>',
+    { url: 'http://127.0.0.1:4173/' },
+  );
+  globalThis.window = dom.window as unknown as Window & typeof globalThis;
+  globalThis.document = dom.window.document;
+  globalThis.HTMLElement = dom.window.HTMLElement as unknown as typeof HTMLElement;
+  globalThis.HTMLButtonElement = dom.window.HTMLButtonElement as unknown as typeof HTMLButtonElement;
+  globalThis.HTMLTextAreaElement = dom.window.HTMLTextAreaElement as unknown as typeof HTMLTextAreaElement;
+  globalThis.Event = dom.window.Event as unknown as typeof Event;
+  globalThis.KeyboardEvent = dom.window.KeyboardEvent as unknown as typeof KeyboardEvent;
+  globalThis.MouseEvent = dom.window.MouseEvent as unknown as typeof MouseEvent;
+  host = document.getElementById('host')!;
+  scoreHost = document.getElementById('score')!;
+});
+
+afterEach(() => {
+  dom.window.close();
+});
+
+test('parseSendInput rejects natural language with guidance, not a raw JSON error', () => {
+  const result = parseSendInput('이 부분을 한 옥타브 올려줘');
+
+  assert.equal(result.ok, false);
+  if (result.ok) {
+    assert.fail('natural language should fail');
+  }
+
+  assert.match(result.error, /자연어 지시는 아직 지원하지 않습니다/);
+  assert.match(result.error, /명령 JSON/);
+});
+
+test('panel labels itself as experimental command JSON and disables presets without a note selection', () => {
+  const handle = createCopilotPanel(host, scoreHost, {
+    onSend() {},
+    onApprove() {},
+    onCancel() {},
+    onHint() {},
+  });
+
+  const title = host.querySelector('.cp-title');
+  assert.ok(title);
+  assert.match(title.textContent ?? '', /명령 JSON/);
+
+  const notice = host.querySelector('.cp-notice');
+  assert.ok(notice);
+  assert.match(notice.textContent ?? '', /자연어 지시는 아직 지원하지 않습니다/);
+
+  const buttons = Array.from(
+    host.querySelectorAll<HTMLButtonElement>('.cp-example-button'),
+  );
+  assert.equal(buttons.length, 2);
+  for (const button of buttons) {
+    assert.equal(button.disabled, true);
+    assert.equal(button.title, '음표를 먼저 선택하세요.');
+  }
+
+  const session = createSession();
+  const location = findPitchedLocation(session);
+  handle.setContext(
+    buildCopilotContext(session, pitchedSelection(location)),
+  );
+
+  for (const button of buttons) {
+    assert.equal(button.disabled, false);
+  }
+
+  handle.setContext(buildCopilotContext(session, null));
+
+  for (const button of buttons) {
+    assert.equal(button.disabled, true);
+  }
+
+  handle.destroy();
 });

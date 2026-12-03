@@ -1,4 +1,5 @@
 import type { Note, Score } from "./musicxml.ts";
+import { noteToRawXml } from "./musicxml.ts";
 
 export type ArticulationCommandType =
   | "AddArticulation"
@@ -361,7 +362,11 @@ function validateTarget(
   score: Score,
   eventId: string,
 ):
-  | { ok: true; target: ResolvedArticulationEvent }
+  | {
+      ok: true;
+      target: ResolvedArticulationEvent;
+      sourceXml: string;
+    }
   | { ok: false; result: ArticulationApplyResult } {
   const target = resolveArticulationEvent(score, eventId);
 
@@ -385,17 +390,13 @@ function validateTarget(
     };
   }
 
-  if (target.item.rawXml === undefined) {
-    return {
-      ok: false,
-      result: failure(
-        "unsupported-note",
-        "원본 MusicXML이 없는 음표는 편집할 수 없습니다.",
-      ),
-    };
-  }
-
-  return { ok: true, target };
+  return {
+    ok: true,
+    target,
+    // Notes created by editing commands carry no source XML; synthesize it
+    // from the model so articulations work on input-created notes too.
+    sourceXml: target.item.rawXml ?? noteToRawXml(target.item),
+  };
 }
 
 function clonedNote(
@@ -445,7 +446,7 @@ function addArticulation(
     );
   }
 
-  const parsed = parseNoteXml(validated.target.item.rawXml as string);
+  const parsed = parseNoteXml(validated.sourceXml);
   if (parsed === undefined) {
     return failure(
       "unsupported-note",
@@ -508,7 +509,7 @@ function removeArticulation(
     );
   }
 
-  const parsed = parseNoteXml(validated.target.item.rawXml as string);
+  const parsed = parseNoteXml(validated.sourceXml);
   if (parsed === undefined) {
     return failure(
       "unsupported-note",
@@ -573,7 +574,7 @@ function setTremolo(
     );
   }
 
-  const parsed = parseNoteXml(validated.target.item.rawXml as string);
+  const parsed = parseNoteXml(validated.sourceXml);
   if (parsed === undefined) {
     return failure(
       "unsupported-note",
@@ -641,7 +642,7 @@ function removeTremolo(
     return validated.result;
   }
 
-  const parsed = parseNoteXml(validated.target.item.rawXml as string);
+  const parsed = parseNoteXml(validated.sourceXml);
   if (parsed === undefined) {
     return failure(
       "unsupported-note",
@@ -700,7 +701,7 @@ function setNotehead(
     );
   }
 
-  const parsed = parseNoteXml(validated.target.item.rawXml as string);
+  const parsed = parseNoteXml(validated.sourceXml);
   if (parsed === undefined) {
     return failure(
       "unsupported-note",
@@ -759,7 +760,7 @@ function removeNotehead(
     return validated.result;
   }
 
-  const parsed = parseNoteXml(validated.target.item.rawXml as string);
+  const parsed = parseNoteXml(validated.sourceXml);
   if (parsed === undefined) {
     return failure(
       "unsupported-note",

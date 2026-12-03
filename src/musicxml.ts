@@ -804,6 +804,15 @@ function freshNoteXML(note: Note): string {
   return xml + "      </note>\n";
 }
 
+/**
+ * Serialize a model note to a standalone <note> element string.
+ * Notes created by editing commands carry no source XML; raw-XML editors
+ * (lyrics, articulations) use this so they work on input-created notes too.
+ */
+export function noteToRawXml(note: Note): string {
+  return freshNoteXML(note).trim();
+}
+
 function noteXML(note: Note): string {
   if (!note.rawXml) {
     return freshNoteXML(note);

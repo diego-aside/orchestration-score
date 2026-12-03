@@ -82,6 +82,19 @@
       line-height: 18px;
     }
 
+    /* 명령 실패 안내: 개발자 로그에만 남기지 않고 악보 위쪽에 짧게 보여준다. */
+    #notice {
+      flex: none;
+      margin: 8px 12px 0;
+      padding: 8px 12px;
+      border: 1px solid #b45309;
+      border-radius: 6px;
+      color: #451a03;
+      background: #fef3c7;
+      font-size: 13px;
+      line-height: 1.5;
+    }
+
     /* Workspace shell hosts (Phase A): the old toolbar row is gone;
        file actions live in the menu bar, panel toggles in the pill
        toolbar, the document title in the top bar. */
@@ -1405,6 +1418,28 @@
       body:not(.ws-rail-closed) #left-rail { left: 0; }
       body:not(.ws-sheet-closed) #right-sheet { right: 0; }
     }
+
+    @media (max-width: 600px) {
+      /* Narrow screens: floating panels dock as a single bottom sheet
+         instead of covering the score and the top controls. Inline
+         left/top/width set by the drag logic are overridden here. */
+      .float-panel {
+        left: 0 !important;
+        right: 0;
+        top: auto !important;
+        bottom: 0;
+        width: auto !important;
+        max-height: 45vh;
+        border-radius: 12px 12px 0 0;
+        box-shadow: 0 -4px 16px rgba(0, 0, 0, 0.25);
+      }
+
+      .float-panel-body {
+        max-height: 38vh !important;
+      }
+
+      .float-panel-header { cursor: default; }
+    }
     /* Score setup dialog (new-score wizard, Phase B1). */
     #score-setup-dialog-host:empty { display: none; }
     #notation-dialog-host:empty { display: none; }
@@ -1514,7 +1549,7 @@
   </style>
 </head>
 <body>
-  <div id="banner">전사 초안 — 검수 전 (DRAFT)</div>
+  <div id="banner" hidden>전사 초안 — 검수 전 (DRAFT)</div>
 
   <div id="top-bar"></div>
   <div id="menu-bar"></div>
@@ -1544,6 +1579,7 @@
     </div>
 
     <div class="canvas-column">
+      <div id="notice" role="status" hidden></div>
       <div id="osmd"></div>
     </div>
 
@@ -1582,6 +1618,7 @@
     </p>
 
     <h3>ABC 코드 패널</h3>
+    <p>상태: <span id="abc-status">동기화됨</span></p>
     <textarea id="abc-text" rows="14" style="width:100%;font-family:monospace" spellcheck="false"></textarea>
     <p>
       <button id="btn-abc-apply">적용</button>
@@ -1600,6 +1637,7 @@
   <div id="articulation-dialog-host"></div>
   <div id="text-dialog-host"></div>
   <div id="score-info-dialog-host"></div>
+  <div id="keyboard-shortcuts-dialog-host"></div>
 
   <script type="module" src="/src/main.ts"></script>
 </body>

@@ -1,4 +1,5 @@
 import type { Measure, Note, Raw, Score } from "./musicxml.ts";
+import { noteToRawXml } from "./musicxml.ts";
 
 export type TextCommandType =
   | "AddLyric"
@@ -408,14 +409,9 @@ function addLyric(
     return failure("invalid-parameters", "가사 번호는 양의 정수여야 합니다.");
   }
 
-  if (resolved.item.rawXml === undefined) {
-    return failure(
-      "unsupported-note",
-      "원본 XML이 없는 음표에는 가사를 편집할 수 없습니다.",
-    );
-  }
-
-  const root = parseXmlRoot(resolved.item.rawXml);
+  const root = parseXmlRoot(
+    resolved.item.rawXml ?? noteToRawXml(resolved.item),
+  );
   if (root === undefined || elementName(root) !== "note") {
     return failure(
       "unsupported-note",
@@ -499,14 +495,9 @@ function removeLyric(
     return failure("invalid-parameters", "가사 번호는 양의 정수여야 합니다.");
   }
 
-  if (resolved.item.rawXml === undefined) {
-    return failure(
-      "unsupported-note",
-      "원본 XML이 없는 음표에는 가사를 편집할 수 없습니다.",
-    );
-  }
-
-  const root = parseXmlRoot(resolved.item.rawXml);
+  const root = parseXmlRoot(
+    resolved.item.rawXml ?? noteToRawXml(resolved.item),
+  );
   if (root === undefined || elementName(root) !== "note") {
     return failure(
       "unsupported-note",

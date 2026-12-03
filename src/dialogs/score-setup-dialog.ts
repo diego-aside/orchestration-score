@@ -104,6 +104,8 @@ function createInstrumentSelect(instrumentId: string): HTMLSelectElement {
   return select;
 }
 
+type EditorPart = SetupPart & { nameManuallyEdited?: boolean };
+
 export function createPartListEditor(
   container: HTMLElement,
   initialParts: SetupPart[],
@@ -116,14 +118,19 @@ export function createPartListEditor(
   addButton.type = "button";
   addButton.className = "ssd-part-add";
 
-  element.append(rows, addButton);
+  const summary = document.createElement("div");
+  summary.className = "ssd-part-summary";
+
+  element.append(rows, addButton, summary);
   container.append(element);
 
-  let currentParts = initialParts.map((part) => ({ ...part }));
+  let currentParts: EditorPart[] = initialParts.map((part) => ({
+    ...part,
+  }));
   let destroyed = false;
 
-  const readRows = (): SetupPart[] => {
-    const result: SetupPart[] = [];
+  const readRows = (): EditorPart[] => {
+    const result: EditorPart[] = [];
 
     for (const row of rows.querySelectorAll<HTMLElement>(".ssd-part-row")) {
       const select =
@@ -138,10 +145,47 @@ export function createPartListEditor(
       result.push({
         instrumentId: select.value,
         ...(partNameKo === "" ? {} : { partNameKo }),
+        ...(input.dataset.manual === "true"
+          ? { nameManuallyEdited: true }
+          : {}),
       });
     }
 
     return result;
+  };
+
+  // 표시 이름이 악기 이름과 다른 행이 있으면 알려준다. 이름 칸을 직접
+  // 고친 경우에만 나타나며, 악기를 바꿨는데 이름이 그대로인 실수를 막는다.
+  const updateSummary = (): void => {
+    const notes: string[] = [];
+
+    for (const row of rows.querySelectorAll<HTMLElement>(".ssd-part-row")) {
+      const select =
+        row.querySelector<HTMLSelectElement>(".ssd-part-instrument");
+      const input = row.querySelector<HTMLInputElement>(".ssd-part-name");
+
+      if (select === null || input === null) {
+        continue;
+      }
+
+      const instrumentName = findInstrument(select.value)?.nameKo;
+      const displayName = input.value.trim();
+
+      if (
+        instrumentName !== undefined &&
+        displayName !== "" &&
+        displayName !== instrumentName
+      ) {
+        notes.push(
+          `${instrumentName} 파트의 표시 이름은 '${displayName}'입니다.`,
+        );
+      }
+    }
+
+    summary.replaceChildren();
+    if (notes.length > 0) {
+      summary.textContent = notes.join(" ");
+    }
   };
 
   const render = (): void => {
@@ -158,6 +202,8 @@ export function createPartListEditor(
       nameInput.value = part.partNameKo ?? "";
       nameInput.placeholder =
         findInstrument(part.instrumentId)?.nameKo ?? "";
+      nameInput.dataset.manual =
+        part.nameManuallyEdited === true ? "true" : "false";
 
       const upButton = createTextElement("button", "위로");
       upButton.type = "button";
@@ -173,8 +219,26 @@ export function createPartListEditor(
       removeButton.type = "button";
       removeButton.className = "ssd-part-remove";
 
+      nameInput.addEventListener("input", () => {
+        nameInput.dataset.manual = "true";
+        updateSummary();
+      });
+
       select.addEventListener("change", () => {
-        nameInput.placeholder = findInstrument(select.value)?.nameKo ?? "";
+        const instrumentName = findInstrument(select.value)?.nameKo ?? "";
+        nameInput.placeholder = instrumentName;
+
+        // 이름 칸을 직접 고치지 않았으면 악기를 바꿀 때 이름도 함께 바꾼다.
+        // 직접 적은 별칭은 유지한다. 이름 칸이 비어 있어도 함께 채운다.
+        if (
+          nameInput.dataset.manual !== "true" ||
+          nameInput.value.trim() === ""
+        ) {
+          nameInput.value = instrumentName;
+          nameInput.dataset.manual = "false";
+        }
+
+        updateSummary();
       });
 
       upButton.addEventListener("click", () => {
@@ -214,6 +278,8 @@ export function createPartListEditor(
       );
       rows.append(row);
     });
+
+    updateSummary();
   };
 
   const handleAdd = (): void => {
@@ -235,7 +301,10 @@ export function createPartListEditor(
     element,
 
     parts(): SetupPart[] {
-      return readRows().map((part) => ({ ...part }));
+      // nameManuallyEdited는 에디터 내부 상태라 밖으로 내보내지 않는다.
+      return readRows().map(({ nameManuallyEdited: _ignored, ...part }) => ({
+        ...part,
+      }));
     },
 
     setParts(parts: SetupPart[]): void {

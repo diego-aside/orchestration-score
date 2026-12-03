@@ -14,6 +14,7 @@ export const COPILOT_PANEL_CLASSES = {
   header: 'cp-header',
   title: 'cp-title',
   pending: 'cp-pending',
+  notice: 'cp-notice',
   context: 'cp-context',
   messages: 'cp-messages',
   message: 'cp-message',
@@ -219,6 +220,16 @@ export function parseSendInput(text: string): ParseSendInputResult {
       value: JSON.parse(trimmed) as unknown,
     };
   } catch (error: unknown) {
+    // 자연어 지시는 아직 지원하지 않는다. JSON처럼 보이지 않는 입력에는
+    // 파싱 오류 원문을 그대로 보여주지 않고, 쓸 수 있는 형식을 안내한다.
+    if (!trimmed.startsWith('{') && !trimmed.startsWith('[')) {
+      return {
+        ok: false,
+        error:
+          '자연어 지시는 아직 지원하지 않습니다. {"tool":"setPitch","eventId":"...","step":"D","octave":4} 형식의 명령 JSON을 입력해 주세요.',
+      };
+    }
+
     const detail = error instanceof Error ? error.message : String(error);
     return {
       ok: false,
@@ -261,6 +272,7 @@ export function createCopilotPanel(
   const header = createElement('header', COPILOT_PANEL_CLASSES.header);
   const title = createElement('span', COPILOT_PANEL_CLASSES.title);
   const pendingText = createElement('span', COPILOT_PANEL_CLASSES.pending);
+  const notice = createElement('div', COPILOT_PANEL_CLASSES.notice);
   const contextLine = createElement('div', COPILOT_PANEL_CLASSES.context);
   const messages = createElement('div', COPILOT_PANEL_CLASSES.messages);
   const examples = createElement('div', COPILOT_PANEL_CLASSES.examples);
@@ -279,9 +291,12 @@ export function createCopilotPanel(
     COPILOT_PANEL_CLASSES.sendButton,
   );
 
-  title.textContent = 'AI 코파일럿';
+  title.textContent = 'AI 코파일럿 · 명령 JSON (실험용)';
   pendingText.hidden = true;
   pendingText.textContent = '처리 중…';
+
+  notice.textContent =
+    '자연어 지시는 아직 지원하지 않습니다. 음표를 선택한 뒤 아래 JSON 명령을 보내면 미리보기를 확인하고 승인할 수 있습니다.';
 
   contextLine.textContent = '0개 파트 · 0마디 · 선택 0개 항목 · 알려진 문제 0건';
 
@@ -290,12 +305,16 @@ export function createCopilotPanel(
 
   octaveButton.type = 'button';
   octaveButton.textContent = '선택 음 한 옥타브 올리기';
+  octaveButton.disabled = true;
+  octaveButton.title = '음표를 먼저 선택하세요.';
 
   setDButton.type = 'button';
   setDButton.textContent = '선택 음을 D로';
+  setDButton.disabled = true;
+  setDButton.title = '음표를 먼저 선택하세요.';
 
   textarea.rows = 4;
-  textarea.setAttribute('aria-label', '도구 호출 JSON');
+  textarea.setAttribute('aria-label', '명령 JSON (실험용)');
   textarea.placeholder =
     '{"tool":"setPitch","eventId":"P1:32:s1:v1:o36:0","step":"D","octave":4}';
 
@@ -305,7 +324,7 @@ export function createCopilotPanel(
   header.append(title, pendingText);
   examples.append(octaveButton, setDButton);
   composer.append(textarea, sendButton);
-  root.append(header, contextLine, messages, examples, composer);
+  root.append(header, notice, contextLine, messages, examples, composer);
   host.append(root);
 
   let destroyed = false;
@@ -548,6 +567,14 @@ export function createCopilotPanel(
 
       contextLine.textContent = formatContextLine(context);
       currentActions = exampleActionsFromContext(context);
+
+      // 선택한 음표가 없으면 프리셋을 누를 수 없게 한다. 눌러도 아무 일도
+      // 일어나지 않는 버튼을 활성 상태로 두지 않는다.
+      const hasAction = currentActions.length > 0;
+      octaveButton.disabled = !hasAction;
+      setDButton.disabled = !hasAction;
+      octaveButton.title = hasAction ? '' : '음표를 먼저 선택하세요.';
+      setDButton.title = hasAction ? '' : '음표를 먼저 선택하세요.';
     },
 
     setPending(pending: boolean): void {

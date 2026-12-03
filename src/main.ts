@@ -195,6 +195,10 @@ import {
   type ScoreInfoDialogResult,
 } from "./dialogs/score-info-dialog.ts";
 import {
+  createKeyboardShortcutsDialog,
+  type KeyboardShortcutsDialogHandle,
+} from "./dialogs/keyboard-shortcuts-dialog.ts";
+import {
   buildPrintHtml,
   buildStandaloneSvg,
   exportFileName,
@@ -308,6 +312,11 @@ let session: DocumentSession;
 let agentSession: AgentSession | null = null;
 let roundTripXml = "";
 let currentSelection: Selection | null = null;
+
+// ABC 패널 동기화 상태. 악보를 편집하면 ABC 텍스트가 낡았다고 표시하고,
+// "ABC 다시 생성"을 누르면 다시 동기화된 상태가 된다.
+let abcStale = false;
+let abcGeneratedAt: string | null = null;
 let canvasIndex: HitTestIndex | null = null;
 let selectionOverlay: OverlayHandle | null = null;
 let geometryProvider: GeometryProvider = () => null;
@@ -445,6 +454,38 @@ export function getSelection(): Selection | null {
 const log = (msg: string) => {
   $("log").textContent = `${msg}\n\n${$("log").textContent}`;
 };
+
+/**
+ * 명령 실패를 악보 위쪽 안내줄에 짧게 보여준다. 개발자 로그에만 남기면
+ * 사용자는 왜 안 되는지 알 수 없다. 이미 한국어인 메시지는 그대로 쓰고,
+ * 영어 원문은 사람이 읽을 수 있는 안내로 바꾼다.
+ */
+function noticeTextForError(code: string, message: string): string {
+  if (message.includes("same duration")) {
+    return (
+      "쉼표와 음표의 길이가 달라 바꿀 수 없습니다. " +
+      "쉼표와 같은 길이의 음표를 고르거나 쉼표를 먼저 나누세요."
+    );
+  }
+
+  if (/[가-힣]/.test(message)) {
+    return message;
+  }
+
+  return `명령을 적용할 수 없습니다 (${code}). ${message}`;
+}
+
+function showNotice(message: string): void {
+  const notice = $("notice");
+  notice.textContent = message;
+  notice.hidden = false;
+}
+
+function clearNotice(): void {
+  const notice = $("notice");
+  notice.textContent = "";
+  notice.hidden = true;
+}
 
 function selectionDescription(selection: Selection | null): string {
   if (!selection) return "cleared";
@@ -1229,16 +1270,68 @@ function verify(): void {
 
 const EDIT_DEMO_SCORE = "/present-b1-2.musicxml";
 
+/**
+ * 현재 문서의 출처. 상단의 "전사 초안" 배지는 전사 초안 문서에서만 보이고,
+ * 악보 선택 드롭다운은 현재 문서와 동기화된다. 새 악보·열어온 파일에는
+ * 배지를 달지 않는다.
+ */
+type DocumentOrigin =
+  | { kind: "sample"; url: string }
+  | { kind: "user"; title: string | null }
+  | { kind: "draft"; title: string | null };
+
+const USER_SCORE_OPTION_VALUE = "__user__";
+
+let currentOrigin: DocumentOrigin = {
+  kind: "sample",
+  url: "/present-b1-2.musicxml",
+};
+
+function syncDocumentOrigin(origin: DocumentOrigin): void {
+  currentOrigin = origin;
+  const banner = $("banner");
+  banner.hidden = origin.kind !== "draft";
+
+  const selector = $<HTMLSelectElement>("score-select");
+  if (origin.kind === "sample") {
+    selector.value = origin.url;
+    return;
+  }
+
+  const title = origin.title ?? "제목 없는 악보";
+  let option = Array.from(selector.options).find(
+    (candidate) => candidate.value === USER_SCORE_OPTION_VALUE,
+  );
+
+  if (option === undefined) {
+    option = document.createElement("option");
+    option.value = USER_SCORE_OPTION_VALUE;
+    selector.append(option);
+  }
+
+  option.textContent =
+    origin.kind === "draft" ? `전사 초안: ${title}` : `사용자 문서: ${title}`;
+  selector.value = USER_SCORE_OPTION_VALUE;
+}
+
 async function loadScore(url: string): Promise<void> {
   const xml = await (await fetch(url)).text();
   const fileName = url.split("/").pop() ?? null;
-  await loadScoreFromXml(xml, fileName, null);
+  await loadScoreFromXml(
+    xml,
+    fileName,
+    null,
+    url === "/satb-bars31-57.musicxml"
+      ? { kind: "draft", title: fileName }
+      : { kind: "sample", url },
+  );
 }
 
 async function loadScoreFromXml(
   xml: string,
   fileName: string | null,
   handle: FileSystemFileHandle | null,
+  origin: DocumentOrigin,
 ): Promise<void> {
   session = DocumentSession.fromXML(xml);
   copilot = createCopilotSession(session, { permission: "apply" });
@@ -1260,6 +1353,7 @@ async function loadScoreFromXml(
   try {
     $<HTMLTextAreaElement>("abc-text").value =
       modelToABC(session.score);
+    markAbcFresh();
   } catch (error) {
     $<HTMLTextAreaElement>("abc-text").value = "";
     log(`ABC 변환 한계: ${error}`);
@@ -1272,6 +1366,7 @@ async function loadScoreFromXml(
       pitchedNotes(session.score).length
     }개, 마디 ${bars}, 파트 ${parts}`,
   );
+  syncDocumentOrigin(origin);
   syncShell();
   syncCopilotPanel();
   syncFileUI();
@@ -1286,6 +1381,8 @@ async function renderSession(message: string): Promise<void> {
   log(message);
   syncShell();
   syncFileUI();
+  clearNotice();
+  markAbcStale();
   scheduleAutosave();
 }
 
@@ -1329,6 +1426,9 @@ async function doUndo(): Promise<void> {
       `실행 취소 실패 [${result.error.code}]: ` +
       result.error.message,
     );
+    showNotice(
+      noticeTextForError(result.error.code, result.error.message),
+    );
     syncShell();
     return;
   }
@@ -1348,6 +1448,9 @@ async function doRedo(): Promise<void> {
     log(
       `다시 실행 실패 [${result.error.code}]: ` +
       result.error.message,
+    );
+    showNotice(
+      noticeTextForError(result.error.code, result.error.message),
     );
     syncShell();
     return;
@@ -1418,6 +1521,9 @@ async function applyKeyboardPitch(pitch: AbsolutePitch): Promise<void> {
     log(
       `음표 입력 거부 [${result.error.code}]: ` +
         result.error.message,
+    );
+    showNotice(
+      noticeTextForError(result.error.code, result.error.message),
     );
     return;
   }
@@ -1523,6 +1629,9 @@ async function applyInspectorEnvelope(
     log(
       `인스펙터 편집 실패 [${result.error.code}]: ` +
       result.error.message,
+    );
+    showNotice(
+      noticeTextForError(result.error.code, result.error.message),
     );
     return;
   }
@@ -1972,6 +2081,9 @@ async function applyDeleteSelection(): Promise<void> {
 
   if (!result.ok) {
     log(`지우기 실패 [${result.error.code}]: ${result.error.message}`);
+    showNotice(
+      noticeTextForError(result.error.code, result.error.message),
+    );
     return;
   }
 
@@ -2092,6 +2204,8 @@ let textDialogHandle: TextDialogHandle | null = null;
 let textDialogEventId: string | null = null;
 let textDialogMeasure: { partId: string; measureNumber: string } | null = null;
 let scoreInfoDialogHandle: ScoreInfoDialogHandle | null = null;
+let keyboardShortcutsDialogHandle: KeyboardShortcutsDialogHandle | null =
+  null;
 let scoreInfoDialogMeasure: { partId: string; measureNumber: string } | null =
   null;
 let panelToggles: Record<string, boolean> = {};
@@ -2389,9 +2503,15 @@ function dispatchMenuAction(action: MenuAction): void {
     case "exportAudio":
     case "versionHistory":
     case "commandSearch":
-    case "keyboardShortcuts":
     case "about":
       log(`아직 준비되지 않았습니다: ${action}`);
+      return;
+    case "keyboardShortcuts":
+      if (!keyboardShortcutsDialogHandle) {
+        log("키보드 단축키 대화상자를 열 수 없습니다.");
+        return;
+      }
+      keyboardShortcutsDialogHandle.open();
       return;
     default:
       dispatchShellAction(action);
@@ -2594,7 +2714,12 @@ async function applyEditorCommand(
   };
   const result = session.applyCommand(envelope);
   if (!result.ok) {
-    log(`${label} 실패 [${result.error.code}]: ${result.error.message}`);
+    log(
+      `${label} 실패 [${result.error.code}]: ${result.error.message}`,
+    );
+    showNotice(
+      noticeTextForError(result.error.code, result.error.message),
+    );
     return;
   }
   try {
@@ -3892,7 +4017,7 @@ function handleCopilotSend(text: string): void {
     copilotPanel.addMessage({
       id: nextCopilotMessageId(),
       role: "system",
-      text: "JSON 형식이 아닙니다.",
+      text: "자연어 지시는 아직 지원하지 않습니다. {\"tool\":\"setPitch\",...} 형식의 명령 JSON을 입력해 주세요.",
     });
     return;
   }
@@ -4100,6 +4225,7 @@ function createScoreSetupDialogIfReady(): void {
           xml,
           sanitizeFileName(setup.title) + ".musicxml",
           null,
+          { kind: "user", title: setup.title },
         );
         log("새 악보를 만들었습니다.");
       })().catch((error) => log("오류: " + error));
@@ -4218,6 +4344,15 @@ function createTextDialogIfReady(): void {
   });
 }
 
+function createKeyboardShortcutsDialogIfReady(): void {
+  const host = document.getElementById("keyboard-shortcuts-dialog-host");
+  if (!host) {
+    log("키보드 단축키 대화상자 마운트 지점을 찾지 못함 — 단축키 안내를 쓸 수 없습니다.");
+    return;
+  }
+  keyboardShortcutsDialogHandle = createKeyboardShortcutsDialog(host);
+}
+
 function createScoreInfoDialogIfReady(): void {
   const host = document.getElementById("score-info-dialog-host");
   if (!host) {
@@ -4320,7 +4455,7 @@ async function openYoutubeDraft(xml: string, fileName: string): Promise<void> {
     }
   }
 
-  await openFileText(xml, fileName, null);
+  await openFileText(xml, fileName, null, { kind: "draft", title: fileName });
 }
 
 async function restoreRecovery(snapshot: RecoverySnapshot): Promise<void> {
@@ -4330,7 +4465,10 @@ async function restoreRecovery(snapshot: RecoverySnapshot): Promise<void> {
     return;
   }
 
-  await loadScoreFromXml(snapshot.xml, snapshot.fileName, null);
+  await loadScoreFromXml(snapshot.xml, snapshot.fileName, null, {
+    kind: "user",
+    title: snapshot.fileName,
+  });
   // The live session (same XML, fresh parse) — not the parseOpenedFile
   // session, which is a separate object.
   fileState = markSaved(fileState!, session, snapshot.xml);
@@ -4504,6 +4642,7 @@ async function openFileText(
   text: string,
   name: string,
   handle: FileSystemFileHandle | null,
+  origin: DocumentOrigin = { kind: "user", title: name },
 ): Promise<void> {
   const result = parseOpenedFile(text);
   if (!result.ok) {
@@ -4511,7 +4650,7 @@ async function openFileText(
     return;
   }
 
-  await loadScoreFromXml(text, name, handle);
+  await loadScoreFromXml(text, name, handle, origin);
   recordRecentFile(name);
   log(`열기 완료 — ${name}`);
 }
@@ -4656,7 +4795,10 @@ async function handleFileNew(): Promise<void> {
     return;
   }
 
-  await loadScoreFromXml(newScoreXml(), null, null);
+  await loadScoreFromXml(newScoreXml(), null, null, {
+    kind: "user",
+    title: null,
+  });
   log("새 악보를 만들었습니다.");
 }
 
@@ -4887,6 +5029,7 @@ async function init(): Promise<void> {
   createArticulationDialogIfReady();
   createTextDialogIfReady();
   createScoreInfoDialogIfReady();
+  createKeyboardShortcutsDialogIfReady();
   recentEntries = loadRecentEntries();
   createFilesPanelIfReady();
   createYoutubePanelIfReady();
@@ -4903,9 +5046,18 @@ async function init(): Promise<void> {
 $<HTMLSelectElement>("score-select").addEventListener(
   "change",
   (event) => {
-    loadScore((event.target as HTMLSelectElement).value).catch(
-      (error) => log("오류: " + error),
-    );
+    const value = (event.target as HTMLSelectElement).value;
+
+    // "사용자 문서"는 이미 열린 문서를 가리키는 표시용 항목이라 다시 열지
+    // 않는다. 샘플을 보고 있을 때 고르면 선택을 현재 문서로 되돌린다.
+    if (value === USER_SCORE_OPTION_VALUE) {
+      if (currentOrigin.kind === "sample") {
+        (event.target as HTMLSelectElement).value = currentOrigin.url;
+      }
+      return;
+    }
+
+    loadScore(value).catch((error) => log("오류: " + error));
   },
 );
 
@@ -5035,6 +5187,9 @@ $("btn-edit").addEventListener("click", async () => {
       `편집 명령 실패 [${result.error.code}]: ` +
       result.error.message,
     );
+    showNotice(
+      noticeTextForError(result.error.code, result.error.message),
+    );
     return;
   }
 
@@ -5053,10 +5208,34 @@ $("btn-edit").addEventListener("click", async () => {
 
 $("btn-abc-regen").addEventListener("click", regenerateAbc);
 
+function abcGeneratedTime(): string {
+  return new Date().toLocaleTimeString("ko-KR", { hour12: false });
+}
+
+function syncAbcStatus(): void {
+  const status = $("abc-status");
+  const generated = abcGeneratedAt ?? "없음";
+  status.textContent = abcStale
+    ? `동기화되지 않음 · 마지막 생성 ${generated}`
+    : `동기화됨 · 마지막 생성 ${generated}`;
+}
+
+function markAbcFresh(): void {
+  abcStale = false;
+  abcGeneratedAt = abcGeneratedTime();
+  syncAbcStatus();
+}
+
+function markAbcStale(): void {
+  abcStale = true;
+  syncAbcStatus();
+}
+
 function regenerateAbc(): void {
   try {
     $<HTMLTextAreaElement>("abc-text").value =
       modelToABC(session.score);
+    markAbcFresh();
   } catch (error) {
     log(`ABC 변환 한계: ${error}`);
     return;
@@ -5094,6 +5273,16 @@ async function applyAbc(): Promise<void> {
     return;
   }
 
+  // ABC 적용은 악보 전체를 바꾸고 실행 취소 이력을 지운다. 적용 전에
+  // 확인을 받고, 취소하면 악보와 이력을 그대로 둔다.
+  const confirmed = window.confirm(
+    "ABC를 적용하면 악보 전체가 ABC 내용으로 바뀌고, 실행 취소 이력이 사라집니다. 계속할까요?",
+  );
+  if (!confirmed) {
+    log("ABC 적용을 취소했습니다. 악보와 실행 취소 이력은 그대로입니다.");
+    return;
+  }
+
   try {
     await render(xml);
   } catch (error) {
@@ -5108,6 +5297,7 @@ async function applyAbc(): Promise<void> {
   inputState = null;
   rebuildCanvasInteraction(xml);
   verify();
+  markAbcFresh();
   log(
     `ABC 적용 완료: ${
       pitchedNotes(session.score).length

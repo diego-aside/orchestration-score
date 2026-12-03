@@ -355,3 +355,59 @@ test("destroy restores content at its original position and removes the panel", 
 
   environment.dom.window.close();
 });
+function stubViewport(environment: TestEnvironment, narrow: boolean): void {
+  const view = environment.dom.window as unknown as {
+    matchMedia: (query: string) => { matches: boolean; media: string };
+  };
+  view.matchMedia = (query: string) => ({ matches: narrow, media: query });
+}
+
+function makePanel(
+  environment: TestEnvironment,
+  id: string,
+): FloatingPanelHandle {
+  const content = environment.document.createElement("div");
+  content.id = `${id}-content`;
+  environment.host.append(content);
+  return createFloatingPanel(environment.document, {
+    id,
+    title: id,
+    content,
+    defaultVisible: false,
+  });
+}
+
+test("narrow viewport shows one floating panel at a time", () => {
+  const environment = createEnvironment();
+  stubViewport(environment, true);
+  const first = makePanel(environment, "first");
+  const second = makePanel(environment, "second");
+
+  first.show();
+  assert.equal(first.isVisible(), true);
+  second.show();
+  assert.equal(second.isVisible(), true);
+  assert.equal(first.isVisible(), false);
+  assert.equal(
+    first.element.classList.contains(FLOAT_PANEL_CLASSES.hidden),
+    true,
+  );
+
+  destroyHandles(first, second);
+  environment.dom.window.close();
+});
+
+test("wide viewport keeps several floating panels visible", () => {
+  const environment = createEnvironment();
+  stubViewport(environment, false);
+  const first = makePanel(environment, "first");
+  const second = makePanel(environment, "second");
+
+  first.show();
+  second.show();
+  assert.equal(first.isVisible(), true);
+  assert.equal(second.isVisible(), true);
+
+  destroyHandles(first, second);
+  environment.dom.window.close();
+});

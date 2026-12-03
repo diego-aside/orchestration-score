@@ -42,6 +42,20 @@ interface StoredPanelState {
 
 let zIndexCounter = 30;
 
+/*
+ * Live floating panels, so a narrow viewport can show one bottom sheet
+ * at a time: opening a panel hides the others (their handles stay
+ * consistent — hide() updates their visible flag and stored state).
+ */
+const liveFloatingPanels = new Set<FloatingPanelHandle>();
+
+function isNarrowViewport(document: Document): boolean {
+  return (
+    document.defaultView?.matchMedia?.("(max-width: 600px)").matches ??
+    false
+  );
+}
+
 function isStoredPanelState(value: unknown): value is StoredPanelState {
   if (typeof value !== "object" || value === null) {
     return false;
@@ -194,6 +208,13 @@ export function createFloatingPanel(
 
     visible = nextVisible;
     panel.classList.toggle(FLOAT_PANEL_CLASSES.hidden, !visible);
+    if (nextVisible && isNarrowViewport(document)) {
+      for (const other of liveFloatingPanels) {
+        if (other.element !== panel && other.isVisible()) {
+          other.hide();
+        }
+      }
+    }
     saveState();
     options.onVisibilityChange?.(visible);
   };
@@ -295,7 +316,15 @@ export function createFloatingPanel(
 
   raiseToFront();
 
-  return {
+  if (initiallyVisible && isNarrowViewport(document)) {
+    for (const other of liveFloatingPanels) {
+      if (other.element !== panel && other.isVisible()) {
+        other.hide();
+      }
+    }
+  }
+
+  const handle: FloatingPanelHandle = {
     element: panel,
 
     show(): void {
@@ -321,6 +350,7 @@ export function createFloatingPanel(
         return;
       }
 
+      liveFloatingPanels.delete(handle);
       panel.removeEventListener("pointerdown", handlePanelPointerDown);
       header.removeEventListener("pointerdown", handleHeaderPointerDown);
       hideButton.removeEventListener("click", handleHideClick);
@@ -350,4 +380,7 @@ export function createFloatingPanel(
       destroyed = true;
     },
   };
+
+  liveFloatingPanels.add(handle);
+  return handle;
 }

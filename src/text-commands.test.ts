@@ -195,6 +195,40 @@ test("AddLyric은 첫 C5에 가사를 추가하고 역명령으로 제거한다"
   assert.doesNotMatch(serializeMusicXML(removed.score), /<text>la<\/text>/);
 });
 
+test("원본 XML이 없는 음표에도 가사를 추가할 수 있다 (입력으로 만든 음표)", () => {
+  const score = fixtureScore();
+  const eventId = findEventId(score, "1", 1);
+
+  // 자판 입력으로 만든 음표는 원본 XML이 없다. 가사 추가가 거부되지 않고
+  // 모델에서 XML을 합성해 가사를 붙여야 한다.
+  const stripped = structuredClone(score);
+  const resolved = resolveTextEvent(stripped, eventId);
+  assert.ok(resolved);
+  delete resolved.item.rawXml;
+
+  const added = expectSuccess(
+    applyTextCommand(stripped, {
+      type: "AddLyric",
+      parameters: {
+        eventId,
+        text: "시",
+      },
+    }),
+  );
+
+  const serialized = serializeMusicXML(added.score);
+  assert.match(serialized, /<text>시<\/text>/);
+
+  const reparsed = parseMusicXML(serialized);
+  assert.match(serializeMusicXML(reparsed), /<text>시<\/text>/);
+  assert.equal(validateScore(reparsed).length, 0);
+
+  const removed = expectSuccess(
+    applyTextCommand(added.score, added.inverse),
+  );
+  assert.doesNotMatch(serializeMusicXML(removed.score), /<text>시<\/text>/);
+});
+
 test("같은 번호의 가사를 두 번 추가하면 거부한다", () => {
   const score = fixtureScore();
   const eventId = findEventId(score, "1", 1);

@@ -192,6 +192,35 @@ test("첫 C5에 staccato를 추가하고 역명령으로 제거한다", () => {
   }
 });
 
+test("원본 XML이 없는 음표에도 staccato를 추가할 수 있다 (입력으로 만든 음표)", () => {
+  const score = freshScore();
+  const eventId = eventIdFor(score, 0, "C", 0);
+
+  const stripped = structuredClone(score);
+  const target = pitchedEvents(stripped).find(
+    (event) => event.eventId === eventId,
+  );
+  assert.ok(target);
+  delete target.note.rawXml;
+
+  const added = applyArticulationCommand(stripped, {
+    type: "AddArticulation",
+    parameters: { eventId, kind: "staccato" },
+  });
+
+  assert.equal(added.ok, true);
+  if (!added.ok) {
+    return;
+  }
+
+  const serialized = serializeMusicXML(added.score);
+  assert.match(serialized, /<staccato\/>/);
+
+  const reparsed = parseMusicXML(serialized);
+  assert.match(serializeMusicXML(reparsed), /<staccato\/>/);
+  assert.equal(validateScore(reparsed).length, 0);
+});
+
 test("같은 staccato를 두 번 추가하면 거부한다", () => {
   const score = freshScore();
   const eventId = eventIdFor(score, 0, "C", 0);
