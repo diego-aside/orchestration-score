@@ -240,6 +240,8 @@ import {
   type StatusBarHandle,
 } from "./components/status-bar.ts";
 import { scoreToMidi } from "./midi.ts";
+import type { FigmaBridge, FigmaNoteEvent } from "./figma-bridge.ts";
+import { initFigmaShell } from "./figma-shell.ts";
 import type { Selection } from "./selection.ts";
 import {
   adaptOSMDGraphicSheet,
@@ -5536,4 +5538,141 @@ document.addEventListener("keydown", async (event) => {
   }
 });
 
-init().catch((error) => log("오류: " + error));
+
+// ---- 피그마 화면 셸 연결 (figma-shell.ts) ----
+function figmaNotes(): FigmaNoteEvent[] {
+  const events: FigmaNoteEvent[] = [];
+  const divisions = currentDivisions || 1;
+  session.score.parts.forEach((part, partIndex) => {
+    let beat = 0;
+    for (const measure of part.measures) {
+      let cursor = beat;
+      let measureEnd = beat;
+      for (const item of measure.items) {
+        if (item.kind === "backup") {
+          cursor -= item.duration / divisions;
+          continue;
+        }
+        if (item.kind !== "note") continue;
+        const dur = (item.duration ?? 0) / divisions;
+        if (!item.rest && item.step && item.octave !== undefined) {
+          const base: Record<string, number> = { C: 0, D: 2, E: 4, F: 5, G: 7, A: 9, B: 11 };
+          const midi = 12 * (item.octave + 1) + (base[item.step] ?? 0) + (item.alter ?? 0);
+          events.push({ partIndex, midi, start: item.chord ? cursor - dur : cursor, dur: Math.max(dur, 0.1) });
+        }
+        if (!item.chord && !item.grace) {
+          cursor += dur;
+          measureEnd = Math.max(measureEnd, cursor);
+        }
+      }
+      beat = Math.max(measureEnd, beat);
+    }
+  });
+  return events.sort((a, b) => a.start - b.start);
+}
+
+const figmaBridge: FigmaBridge = {
+  info() {
+    const xml = session.serialize();
+    const tempoMatch = xml.match(/<per-minute[^>]*>\s*(\d+)\s*<\/per-minute>/i);
+    const fifthsMatch = xml.match(/<fifths[^>]*>\s*(-?\d+)\s*<\/fifths>/i);
+    return {
+      title: session.score.title ?? "",
+      movementTitle: session.score.movementTitle ?? "",
+      composer: session.score.composer ?? "",
+      fileName: fileState?.fileName ?? "",
+      parts: session.score.parts.map((p) => ({ id: p.id, name: p.name ?? "" })),
+      tempo: tempoMatch ? Number(tempoMatch[1]) : null,
+      keyFifths: fifthsMatch ? Number(fifthsMatch[1]) : null,
+      measures: session.score.parts[0]?.measures.length ?? 0,
+      divisions: currentDivisions,
+      xml,
+    };
+  },
+  notes: figmaNotes,
+  async loadXml(xml, fileName) {
+    await loadScoreFromXml(xml, fileName, null, { kind: "user", title: fileName });
+  },
+  async loadSample() {
+    await loadScore("/satb-bars31-57.musicxml");
+  },
+  exportPdf() { handlePrint(); },
+  exportMidi(partIndex) {
+    if (partIndex === null) { handleExportMidi(); return; }
+    const part = session.score.parts[partIndex];
+    if (!part) return;
+    const bytes = scoreToMidi({ ...session.score, parts: [part] }, {
+      divisions: currentDivisions,
+      tempoBpm: scoreTempoBpm(session.serialize()),
+    });
+    triggerBlobDownload(new Blob([new Uint8Array(bytes)], { type: "audio/midi" }), `${exportBaseName()}-part${partIndex + 1}.mid`);
+  },
+  musicXmlFor(partIndex) {
+    const xml = session.serialize();
+    if (partIndex === null) return xml;
+    const part = session.score.parts[partIndex];
+    if (!part) return xml;
+    const doc = new DOMParser().parseFromString(xml, "application/xml");
+    doc.querySelectorAll("part-list > score-part").forEach((el) => {
+      if (el.getAttribute("id") !== part.id) el.remove();
+    });
+    doc.querySelectorAll("part").forEach((el) => {
+      if (el.getAttribute("id") !== part.id) el.remove();
+    });
+    return new XMLSerializer().serializeToString(doc);
+  },
+  async transposeAll(semitones) {
+    for (const part of session.score.parts) {
+      const measures = part.measures;
+      if (measures.length === 0) continue;
+      const lanes = new Set<string>();
+      for (const measure of measures) {
+        for (const item of measure.items) {
+          if (item.kind === "note") lanes.add(`${item.staff}:${item.voice}`);
+        }
+      }
+      for (const lane of lanes) {
+        const [staff, voice] = lane.split(":").map(Number);
+        await applyEditorCommand({
+          type: "TransposeRange",
+          target: {
+            type: "range",
+            partId: part.id,
+            startMeasureNumber: measures[0].number,
+            endMeasureNumber: measures[measures.length - 1].number,
+            staff,
+            voice,
+          },
+          parameters: { semitones },
+          preconditions: { expectedRevision: session.revision },
+          metadata: { source: "user", label: "조옮김" },
+        }, `조옮김 ${semitones > 0 ? "+" : ""}${semitones}반음`);
+      }
+    }
+    return true;
+  },
+  openCopilot() { showSideSheetTab("copilot"); },
+  openInstruments() { openChangeInstrumentDialog(); },
+  openScoreInfo() { openScoreInfoDialog("score-info"); },
+  mountEditor(host) {
+    const main = document.querySelector("body > main") ?? document.querySelector("main:not(#figma-app main)");
+    if (main && main.parentElement !== host) host.append(main);
+  },
+  unmountEditor() {
+    const main = document.querySelector("#fx-editor-host > main") ?? document.querySelector("body > main");
+    const anchor = document.getElementById("panel-sources");
+    if (main && anchor && main.parentElement !== document.body) document.body.insertBefore(main, anchor);
+  },
+  applyDisplaySettings(values) {
+    const opts: Record<string, unknown> = {};
+    if (values["제목 표시 Show title"]) opts.drawTitle = values["제목 표시 Show title"] === "켜짐";
+    if (values["마디 번호 Bar numbers"]) opts.drawMeasureNumbers = values["마디 번호 Bar numbers"] !== "Off";
+    if (Object.keys(opts).length > 0) {
+      (osmd as unknown as { setOptions(o: Record<string, unknown>): void }).setOptions(opts);
+      void render(session.serialize());
+    }
+  },
+};
+(window as unknown as { __figmaBridge: FigmaBridge }).__figmaBridge = figmaBridge;
+
+init().then(() => initFigmaShell()).catch((error) => log("오류: " + error));
