@@ -29,3 +29,18 @@ test("piano roll still starts collapsed behind an open button", () => {
   assert.match(source, /rollOpen: false/);
   assert.match(source, /피아노롤 열기/);
 });
+
+test("editor canvas is preserved before shell HTML is replaced", () => {
+  assert.match(
+    source,
+    /function cleanup\(\): void \{[\s\S]*?stopPlayback\(false\);\s*bridge\(\)\?\.unmountEditor\(\);\s*\}/,
+  );
+  assert.match(
+    source,
+    /function render\(\): void \{\s*cleanup\(\);\s*S\.route = routeFromHash\(\);\s*root\.innerHTML\s*=/,
+  );
+  assert.doesNotMatch(
+    source,
+    /if\s*\(\s*S\.route\s*!==\s*["']editor["']\s*\)\s*bridge\(\)\?\.unmountEditor\(\)/,
+  );
+});

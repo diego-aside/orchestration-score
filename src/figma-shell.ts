@@ -125,7 +125,7 @@ function cleanup(): void {
   if (S.raf !== null) cancelAnimationFrame(S.raf);
   S.raf = null;
   stopPlayback(false);
-  if (S.route !== "editor") bridge()?.unmountEditor();
+  bridge()?.unmountEditor();
 }
 
 function syncTracks(): void {
