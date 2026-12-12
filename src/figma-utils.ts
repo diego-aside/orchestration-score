@@ -1,4 +1,5 @@
 import type { FigmaNoteEvent } from "./figma-bridge.ts";
+import { sharedSampleEngine } from "./sample-engine.ts";
 
 export function validateMediaLink(
   url: string,
@@ -803,7 +804,7 @@ function encodeWav(audio: AudioBuffer): Blob {
 export async function renderWav(
   events: FigmaNoteEvent[],
   tempoBpm: number,
-  opts: { volume?: number } = {},
+  opts: { volume?: number; bankForPart?: (partIndex: number) => string } = {},
 ): Promise<Blob> {
   const sampleRate = 44100;
   const tempo =
@@ -865,9 +866,31 @@ export async function renderWav(
     throw new Error("OfflineAudioContext를 지원하지 않는 브라우저입니다");
   }
 
-  const context = new OfflineContext(1, frameCount, sampleRate);
+  const context = new OfflineContext(2, frameCount, sampleRate);
 
-  for (const event of normalized) {
+  // 샘플 음원을 먼저 불러오고, 실패한 음만 합성음으로 렌더한다.
+  const sampled = new Set<number>();
+  if (opts.bankForPart) {
+    const wanted = new Map<string, Set<number>>();
+    normalized.forEach((event, index) => {
+      const bank = opts.bankForPart!(events[index]?.partIndex ?? 0);
+      if (!wanted.has(bank)) wanted.set(bank, new Set());
+      wanted.get(bank)!.add(event.pitch);
+    });
+    await Promise.all([...wanted].map(([bank, midis]) => sharedSampleEngine.preload(context, bank, [...midis])));
+    for (let index = 0; index < normalized.length; index += 1) {
+      const event = normalized[index];
+      const bank = opts.bankForPart(events[index]?.partIndex ?? 0);
+      const ok = await sharedSampleEngine.playNote(context, context.destination, {
+        bankId: bank, midi: event.pitch, when: event.start, duration: event.duration,
+        gain: volume * event.velocity,
+      });
+      if (ok) sampled.add(index);
+    }
+  }
+
+  normalized.forEach((event, index) => {
+    if (sampled.has(index)) return;
     const oscillator = context.createOscillator();
     const gain = context.createGain();
     const frequency = 440 * 2 ** ((event.pitch - 69) / 12);
@@ -890,7 +913,7 @@ export async function renderWav(
     gain.connect(context.destination);
     oscillator.start(event.start);
     oscillator.stop(event.start + event.duration);
-  }
+  });
 
   const rendered = await context.startRendering();
   return encodeWav(rendered);

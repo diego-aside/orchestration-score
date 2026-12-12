@@ -1,5 +1,6 @@
 import { getFigmaBridge, type FigmaNoteEvent, type FigmaScoreInfo } from "./figma-bridge.ts";
 import { SETTING_SCREENS } from "./figma-data.ts";
+import { BANKS, defaultBankForPartName, sharedSampleEngine } from "./sample-engine.ts";
 import {
   blankScoreXml,
   countPdfPages,
@@ -129,10 +130,13 @@ function cleanup(): void {
 }
 
 function syncTracks(): void {
-  const n = info().parts.length;
+  const parts = info().parts;
+  const n = parts.length;
   while (S.tracks.length < n) {
-    S.tracks.push({ volume: 100, pan: 0, reverb: 15, mute: false, solo: false, hidden: false, voice: "" });
+    const idx = S.tracks.length;
+    S.tracks.push({ volume: 100, pan: 0, reverb: 15, mute: false, solo: false, hidden: false, voice: defaultBankForPartName(parts[idx]?.name ?? "") });
   }
+  S.tracks.forEach((t, idx) => { if (!t.voice) t.voice = defaultBankForPartName(parts[idx]?.name ?? ""); });
   S.tracks.length = n;
 }
 
@@ -386,7 +390,7 @@ function mixerView(): string {
 function trackCard(n: number, name: string): string {
   const t = S.tracks[n];
   return `<article class="fx-track"><header><div><b>${h(name)}</b>
-    <select data-voice="${n}">${["Voices","Keyboards","Bowed strings","Plucked strings","Winds"].map(v=>`<option ${t.voice===v?"selected":""}>${v}</option>`).join("")}</select></div>
+    <select data-voice="${n}" aria-label="파트 음색">${BANKS.map(b=>`<option value="${b.id}" ${t.voice===b.id?"selected":""}>${h(b.name)}</option>`).join("")}</select></div>
     ${chip("음소거",`mute-${n}`,t.mute)}${chip("솔로",`solo-${n}`,t.solo)}</header>
     ${slider("좌우",`pan-${n}`,-50,50,t.pan,0)}${slider("울림",`reverb-${n}`,0,100,t.reverb,15)}${slider("음량",`volume-${n}`,0,100,t.volume,100)}</article>`;
 }
@@ -564,17 +568,36 @@ function tone(midi: number, when = 0, length = .25, gain = .12, pan = 0, reverb 
   osc.start(ctx.currentTime+when); osc.stop(ctx.currentTime+when+length+.03);
 }
 
-function togglePlayback(): void {
+async function togglePlayback(): Promise<void> {
   if (S.playing) { stopPlayback(true); render(); return; }
   const notes = bridge()?.notes() ?? [];
   const bpm = S.tempoOverride ?? info().tempo ?? 60;
   const solo = S.tracks.some(t=>t.solo);
+  const ctx = ensureAudio();
+  await ctx.resume().catch(()=>undefined);
+  // 필요한 음만 먼저 불러온다. 실패한 음은 합성음으로 폴백한다.
+  const wanted = new Map<string, Set<number>>();
+  for (const n of notes) {
+    const t = S.tracks[n.partIndex];
+    if (!t || t.mute || t.hidden || (solo && !t.solo)) continue;
+    const bank = t.voice || defaultBankForPartName(info().parts[n.partIndex]?.name ?? "");
+    if (!wanted.has(bank)) wanted.set(bank, new Set());
+    wanted.get(bank)!.add(n.midi);
+  }
+  await Promise.all([...wanted].map(([bank, midis]) => sharedSampleEngine.preload(ctx, bank, [...midis])));
   S.playing = true; S.playStarted = performance.now();
+  const base = ctx.currentTime + 0.05;
   for (const n of notes) {
     const t = S.tracks[n.partIndex] ?? {volume:100,pan:0,reverb:0,mute:false,solo:false,hidden:false,voice:""};
     if (t.mute || t.hidden || (solo && !t.solo)) continue;
     const start = n.start * 60 / bpm / S.speed - S.playOffset;
-    if (start >= 0) tone(n.midi,start,n.dur*60/bpm/S.speed,t.volume/700,t.pan,t.reverb);
+    if (start < 0) continue;
+    const length = n.dur*60/bpm/S.speed;
+    const bank = t.voice || defaultBankForPartName(info().parts[n.partIndex]?.name ?? "");
+    void sharedSampleEngine.playNote(ctx, ctx.destination, {
+      bankId: bank, midi: n.midi, when: base + start, duration: length,
+      gain: (t.volume/100) * (S.master/100) * 0.9, pan: t.pan, reverb: t.reverb,
+    }).then(ok => { if (!ok && S.playing) tone(n.midi, Math.max(0, base + start - ctx.currentTime), length, t.volume/700, t.pan, t.reverb); });
   }
   animatePlayback();
   render();
@@ -585,6 +608,7 @@ function stopPlayback(keep: boolean): void {
   S.playing = false;
   if (S.raf !== null) cancelAnimationFrame(S.raf);
   S.raf = null;
+  sharedSampleEngine.stopAll();
   if (S.audio) { void S.audio.close(); S.audio = null; }
 }
 
@@ -664,7 +688,7 @@ async function exportOne(part: number | null): Promise<void> {
   } else if (S.format === "Guitar Pro") {
     downloadBlob(new Blob([scoreToGuitarPro(xml,S.localTitle||i.title) as BlobPart]),`${base}${suffix}.gp`);
   } else if (S.format === "오디오") {
-    downloadBlob(await renderWav(b.notes(),S.tempoOverride??i.tempo??60,{volume:S.master/100}),`${base}${suffix}.wav`);
+    downloadBlob(await renderWav(b.notes(),S.tempoOverride??i.tempo??60,{volume:S.master/100,bankForPart:(idx)=>S.tracks[idx]?.voice || defaultBankForPartName(i.parts[idx]?.name ?? "")}),`${base}${suffix}.wav`);
   } else await exportVideo(`${base}${suffix}.webm`);
 }
 

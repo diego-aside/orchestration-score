@@ -5,3 +5,6 @@ youtube-draft/jobs/
 youtube-draft/transcriptions/
 youtube-draft/__pycache__/
 *.pyc
+
+# 악기 음원 (용량 큼, 저장소에 넣지 않음)
+public/samples/
