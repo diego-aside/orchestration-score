@@ -7,11 +7,16 @@ as youtube-draft/youtube_draft/omr.py.
 
 Why models are downloaded at runtime instead of bundled:
 the pip package ships code only; `homr --init` downloads ~175MB of ONNX
-weights into the package directory. The function filesystem is read-only
-except /tmp, so on cold start we copy the homr package (code, ~19MB) to
-/tmp, download the weights next to it, and import homr from there.
-That also keeps the function bundle (~425MB of dependencies) under the
-500MB Python bundle limit. Warm instances reuse /tmp.
+weights into the package directory. On Vercel the bundle dependencies
+are unpacked into /tmp (_vc_deps, ~410MB of the 550MB /tmp), leaving
+only ~140MB free, so the weights cannot live on disk. Instead we copy
+the homr package code (~19MB) to /tmp with empty placeholder .onnx
+files, and patch onnxruntime.InferenceSession so each model is
+downloaded (zip, in memory) and loaded from bytes when Homr asks for
+it by path. The three large models are re-downloaded per page
+(~157MB from the GitHub release CDN, a few seconds); the three small
+ones are cached in RAM. This also keeps the function bundle
+(372MB measured) under the 500MB Python bundle limit.
 
 Request (either form):
   JSON: {"image_base64": "...", "filename": "page.png",
@@ -114,21 +119,22 @@ def _load_refine():
     return _STATE["refine"]
 
 
-def _models_ready(root: Path) -> bool:
-    return all(
-        (root / rel).is_file() and (root / rel).stat().st_size == size
-        for rel, size in _MODELS
-    )
+_MODEL_BY_BASENAME = {Path(rel).name: (rel, size) for rel, size in _MODELS}
+# fp16 variants are never downloaded; map them to the fp32 weights.
+for _rel, _size in list(_MODELS):
+    _MODEL_BY_BASENAME[Path(_rel).stem + "_fp16.onnx"] = (_rel, _size)
+_SMALL_MODEL_BYTES = 20_000_000  # cache these in RAM across pages
+_MODEL_CACHE: dict[str, bytes] = {}
 
 
-def _download_model(rel_path: str, expected_size: int, dest: Path) -> None:
-    stem = Path(rel_path).stem
-    url = _MODEL_BASE_URL + stem + ".zip"
+def _fetch_model_bytes(rel_path: str, expected_size: int) -> bytes:
+    cached = _MODEL_CACHE.get(rel_path)
+    if cached is not None:
+        return cached
+    url = _MODEL_BASE_URL + Path(rel_path).stem + ".zip"
     last_error: Exception | None = None
     for _attempt in range(3):
         try:
-            # Keep the zip in memory: /tmp space is tight (500MB limit,
-            # shared with whatever the runtime unpacks there).
             request = urllib.request.Request(url, headers={"User-Agent": "omr-function"})
             with urllib.request.urlopen(request, timeout=120) as response:
                 payload = response.read()
@@ -136,27 +142,51 @@ def _download_model(rel_path: str, expected_size: int, dest: Path) -> None:
                 members = [n for n in archive.namelist() if n.endswith(".onnx")]
                 if len(members) != 1:
                     raise RuntimeError(f"{url}: expected one .onnx, got {members}")
-                dest.parent.mkdir(parents=True, exist_ok=True)
-                with archive.open(members[0]) as src, open(dest, "wb") as out:
-                    shutil.copyfileobj(src, out, length=1024 * 1024)
-            if dest.stat().st_size != expected_size:
-                raise RuntimeError(
-                    f"{rel_path}: size {dest.stat().st_size} != {expected_size}"
-                )
-            return
+                data = archive.read(members[0])
+            if len(data) != expected_size:
+                raise RuntimeError(f"{rel_path}: size {len(data)} != {expected_size}")
+            if expected_size <= _SMALL_MODEL_BYTES:
+                _MODEL_CACHE[rel_path] = data
+            return data
         except Exception as exc:  # retry transient network failures
             last_error = exc
-            dest.unlink(missing_ok=True)
     raise RuntimeError(f"model download failed: {rel_path}: {last_error}")
 
 
+def _patch_onnxruntime() -> None:
+    """Load Homr models from downloaded bytes instead of disk files."""
+    import onnxruntime as ort
+
+    if getattr(ort.InferenceSession, "_omr_patched", False):
+        return
+    real_session = ort.InferenceSession
+
+    def session(path_or_bytes, *args, **kwargs):
+        if isinstance(path_or_bytes, (str, os.PathLike)):
+            entry = _MODEL_BY_BASENAME.get(Path(path_or_bytes).name)
+            if entry is not None:
+                rel_path, size = entry
+                data = _fetch_model_bytes(rel_path, size)
+                return real_session(data, *args, **kwargs)
+        return real_session(path_or_bytes, *args, **kwargs)
+
+    session._omr_patched = True
+    ort.InferenceSession = session
+
+
+def _overlay_ready(root: Path) -> bool:
+    return (root / "main.py").is_file() and all(
+        (root / rel).is_file() for rel, _ in _MODELS
+    )
+
+
 def _ensure_homr():
-    """Copy homr code to /tmp, fetch weights once, import from overlay."""
+    """Copy homr code to /tmp (placeholder weights), import from overlay."""
     if _STATE["homr_main"] is not None:
         return _STATE["homr_main"], 0
     started = time.monotonic()
     overlay_pkg = _OVERLAY_ROOT / "homr"
-    if not _models_ready(overlay_pkg):
+    if not _overlay_ready(overlay_pkg):
         spec = importlib.util.find_spec("homr")
         if spec is None or not spec.submodule_search_locations:
             raise RuntimeError("homr package is not installed")
@@ -168,10 +198,12 @@ def _ensure_homr():
             overlay_pkg,
             ignore=shutil.ignore_patterns("__pycache__", "*.onnx", "*.pyc"),
         )
-        for rel_path, size in _MODELS:
-            dest = overlay_pkg / rel_path
-            if not (dest.is_file() and dest.stat().st_size == size):
-                _download_model(rel_path, size, dest)
+        # Placeholder files: Homr checks existence before opening some
+        # models; the real bytes come from _patch_onnxruntime.
+        for rel_path, _size in _MODELS:
+            placeholder = overlay_pkg / rel_path
+            placeholder.parent.mkdir(parents=True, exist_ok=True)
+            placeholder.touch()
     if str(_OVERLAY_ROOT) not in sys.path:
         sys.path.insert(0, str(_OVERLAY_ROOT))
     # If a previous warm import resolved homr from site-packages (no
@@ -182,6 +214,7 @@ def _ensure_homr():
     ).startswith(str(_OVERLAY_ROOT)):
         for name in [n for n in sys.modules if n == "homr" or n.startswith("homr.")]:
             del sys.modules[name]
+    _patch_onnxruntime()
     from homr import main as homr_main
 
     _STATE["homr_main"] = homr_main
@@ -305,7 +338,7 @@ class handler(BaseHTTPRequestHandler):
         self._send_json(200, {
             "status": "ok",
             "models_ready": _STATE["homr_main"] is not None
-            or _models_ready(_OVERLAY_ROOT / "homr"),
+            or _overlay_ready(_OVERLAY_ROOT / "homr"),
             "model_setup_ms": _STATE["model_setup_ms"],
             "tmp_total_mb": round(usage.total / 1e6),
             "tmp_free_mb": round(usage.free / 1e6),
