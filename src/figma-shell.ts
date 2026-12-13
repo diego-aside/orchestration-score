@@ -1,6 +1,7 @@
 import { getFigmaBridge, type FigmaNoteEvent, type FigmaScoreInfo } from "./figma-bridge.ts";
 import { SETTING_SCREENS } from "./figma-data.ts";
 import { BANKS, defaultBankForPartName, sharedSampleEngine } from "./sample-engine.ts";
+import { createOmrJob, fetchOmrMusicXml, getOmrJob, omrStageIndex, retryOmrJob, type OmrJob } from "./omr-client.ts";
 import {
   blankScoreXml,
   countPdfPages,
@@ -26,6 +27,8 @@ type AppState = {
   pages: PageState[];
   imageUrl: string;
   reviewMemo: string;
+  omrJob: OmrJob | null;
+  omrIssues: { kind: string; severity: string; part_index: number; measure: string | number | null; voice: string | number | null; message: string; candidates?: { midi: number; label: string }[] }[];
   jobId: string;
   jobStarted: number;
   stage: number;
@@ -61,7 +64,7 @@ type AppState = {
 };
 
 const S: AppState = {
-  route: "home", file: null, link: "", pages: [], imageUrl: "", reviewMemo: "",
+  route: "home", file: null, link: "", pages: [], imageUrl: "", reviewMemo: "", omrJob: null, omrIssues: [],
   jobId: "", jobStarted: 0, stage: 0, done: false, error: "", timer: null, raf: null,
   audio: null, playing: false, playStarted: 0, playOffset: 0, speed: 1,
   tempoOverride: null, selectedPart: null, tracks: [], master: 100, metronome: false,
@@ -323,7 +326,8 @@ function editorView(): string {
         <div class="fx-wrap">${chip(partLabel,"part-score",S.selectedPart===null)}
           ${i.parts.map((p,n)=>chip(p.name,`part-${n}`,S.selectedPart===n)).join("")}${chip("악기","instruments")}</div>
         <div class="fx-review-box"><b>원본과 대조해 검수하세요</b><p>${h(i.fileName || S.file?.name || "")}<br>${h(S.reviewMemo)}</p>
-          ${button("원본 / 결과 나란히 보기","source",S.sourceVisible ? "fx-primary" : "")}</div>
+          ${button("원본 / 결과 나란히 보기","source",S.sourceVisible ? "fx-primary" : "")}
+          ${S.omrIssues.length ? `<div class="fx-issues"><b>검수 의심 ${S.omrIssues.length}건</b>${S.omrIssues.slice(0,30).map((x,n)=>`<button data-action="issue-${n}">${h(x.measure ? `${x.measure}마디 · ` : "")}${h(x.message)}${x.candidates?.length ? ` 후보: ${x.candidates.map(c=>h(c.label)).join(", ")}` : ""}</button>`).join("")}</div>` : ""}</div>
         ${menu("조옮김","반음 단위","transpose")}${menu("난이도",S.speed===.75 ? "쉬운 버전" : "원본 · 쉬운 버전","difficulty")}
         ${menu("공유","현재 주소","share")}${menu("문제 신고","운지 · 코드 · 양손 분리","report")}${menu("둘러보기","5단계 안내","tour")}
       </aside>
@@ -503,24 +507,29 @@ function rememberFile(name: string): void {
 
 async function convert(): Promise<void> {
   if (!S.file && !S.link) return;
-  S.jobId = `job-${crypto.randomUUID().slice(0,6)}`;
-  S.jobStarted = Date.now(); S.stage = 0; S.done = false; S.error = "";
+  S.jobStarted = Date.now(); S.stage = 0; S.done = false; S.error = ""; S.omrJob = null; S.omrIssues = [];
   go("processing");
   try {
-    await progress(1);
     if (S.file) {
       const kind = fileKind(S.file);
-      if (kind === "MusicXML") await bridge()?.loadXml(await S.file.text(), S.file.name);
-      else if (kind === "MIDI") await bridge()?.loadXml(await midiToMusicXml(await S.file.arrayBuffer(), S.file.name), S.file.name);
-      else {
+      if (kind === "MusicXML") { S.jobId = `job-${crypto.randomUUID().slice(0,6)}`; await progress(1); await bridge()?.loadXml(await S.file.text(), S.file.name); }
+      else if (kind === "MIDI") { S.jobId = `job-${crypto.randomUUID().slice(0,6)}`; await progress(1); await bridge()?.loadXml(await midiToMusicXml(await S.file.arrayBuffer(), S.file.name), S.file.name); }
+      else if (kind === "PDF" || kind === "이미지") {
+        const recognized = await recognizeWithHomr(S.file);
+        if (!recognized) return;
+      } else {
+        S.jobId = `job-${crypto.randomUUID().slice(0,6)}`;
+        await progress(1);
         await bridge()?.loadXml(blankScoreXml(), S.file.name);
         S.reviewMemo = `${S.file.name}\n인식 결과가 아직 없어 빈 악보로 시작합니다. 원본을 보며 입력하세요.`;
       }
     } else {
+      S.jobId = `job-${crypto.randomUUID().slice(0,6)}`;
+      await progress(1);
       await bridge()?.loadXml(blankScoreXml(), S.link);
       S.reviewMemo = `${S.link}\n인식 결과가 아직 없어 빈 악보로 시작합니다. 원본을 보며 입력하세요.`;
     }
-    await progress(2); await progress(3); await progress(4);
+    await progress(4);
     S.done = true;
     render();
     requestAnimationFrame(()=>root.querySelector<HTMLButtonElement>('[data-action="editor"]')?.focus());
@@ -528,6 +537,42 @@ async function convert(): Promise<void> {
     S.error = e instanceof Error ? e.message : "변환하지 못했습니다.";
     render();
   }
+}
+
+async function recognizeWithHomr(file: File): Promise<boolean> {
+  const selected = S.pages.filter(p => p.selected).map(p => ({ page: p.id + 1, rotation: p.rotation }));
+  let job: OmrJob;
+  try {
+    job = await createOmrJob(file, selected);
+  } catch {
+    S.jobId = `job-${crypto.randomUUID().slice(0,6)}`;
+    await progress(1);
+    await bridge()?.loadXml(blankScoreXml(), file.name);
+    S.reviewMemo = `${file.name}\n인식 서버에 닿지 않아 빈 악보로 시작합니다. 원본을 보며 입력하세요.`;
+    return true;
+  }
+  S.omrJob = job;
+  S.jobId = job.job_id.slice(0, 12);
+  render();
+  for (;;) {
+    const stage = omrStageIndex(job.status);
+    if (stage >= 0 && stage !== S.stage) { S.stage = Math.min(3, stage); render(); }
+    if (job.status === "ready" || job.status === "needs_review") break;
+    if (job.status === "failed") {
+      S.error = job.error ? `${job.error.page ? `${job.error.page}쪽: ` : ""}${job.error.message}` : "인식하지 못했습니다.";
+      render();
+      return false;
+    }
+    await new Promise<void>(resolve => setTimeout(resolve, 2000));
+    job = await getOmrJob(job.job_id);
+    S.omrJob = job;
+  }
+  const xml = await fetchOmrMusicXml(job.job_id);
+  await bridge()?.loadXml(xml, file.name);
+  const r = job.result;
+  S.omrIssues = job.result?.issues ?? [];
+  S.reviewMemo = `${file.name}\nHomr 인식 결과입니다${r ? ` · ${r.part_count}파트 · ${r.measure_count}마디 · 음 ${r.note_count}개` : ""}. 원본과 대조해 검수하세요.${job.status === "needs_review" ? "\n일부 쪽은 검수가 필요합니다." : ""}`;
+  return true;
 }
 
 async function progress(stage: number): Promise<void> {
@@ -740,8 +785,16 @@ async function act(action: string): Promise<void> {
   if (action==="close") { closeDialog(); return; }
   if (action==="play") { togglePlayback(); return; }
   if (action==="rewind") { S.playOffset=0; stopPlayback(false); updateTransport(); return; }
+  if (action.startsWith("issue-")) { const issue = S.omrIssues[Number(action.slice(6))]; if (issue && issue.part_index >= 0) S.selectedPart = issue.part_index; render(); return; }
   if (action==="convert") { await convert(); return; }
-  if (action==="retry") { await convert(); return; }
+  if (action==="retry") {
+    if (S.omrJob && S.file && (S.omrJob.status === "failed" || S.omrJob.status === "needs_review")) {
+      S.error = ""; S.done = false; S.jobStarted = Date.now();
+      try { S.omrJob = await retryOmrJob(S.omrJob.job_id); } catch { /* fall through to convert */ }
+      if (S.omrJob.status !== "failed") { const ok = await recognizeWithHomr(S.file); if (ok) { S.done = true; render(); } return; }
+    }
+    await convert(); return;
+  }
   if (action==="copilot") { bridge()?.openCopilot(); return; }
   if (action==="instruments") { bridge()?.openInstruments(); return; }
   if (action==="score-info") { bridge()?.openScoreInfo(); return; }
