@@ -240,6 +240,10 @@ def _inspect_musicxml(xml_text: str) -> dict[str, int]:
     }
 
 
+class NoStaffError(Exception):
+    """Page image contains no detectable staff (client-actionable)."""
+
+
 def recognize(image_bytes: bytes, rotation: int, title: bool) -> dict:
     """Run Homr on one page image and refine the MusicXML."""
     from PIL import Image, UnidentifiedImageError
@@ -280,10 +284,59 @@ def recognize(image_bytes: bytes, rotation: int, title: bool) -> dict:
         coreml_encoder=False,
         title_detection=title_detection,
     )
-    xml_path = homr_main.process_image(
-        str(image_path), config, homr_main.XmlGeneratorArguments()
-    )
-    xml_text = Path(xml_path).read_text(encoding="utf-8")
+    # Log page stats so failures are diagnosable from function logs.
+    from PIL import ImageOps, ImageStat
+
+    with Image.open(io.BytesIO(png_bytes)) as probe:
+        gray = probe.convert("L")
+        mean = ImageStat.Stat(gray).mean[0]
+        sys.stderr.write(
+            f"omr page {probe.size[0]}x{probe.size[1]} mean={mean:.1f} "
+            f"bytes={len(image_bytes)}\n"
+        )
+
+    def _run(path: Path) -> str:
+        xml = homr_main.process_image(
+            str(path), config, homr_main.XmlGeneratorArguments()
+        )
+        return Path(xml).read_text(encoding="utf-8")
+
+    try:
+        xml_text = _run(image_path)
+    except Exception as first_exc:
+        if "NoStaffDetected" not in first_exc.__class__.__name__:
+            raise
+        # Retry with preprocessing variants: browser PDF renders can be
+        # low-contrast, small, or dark-background, which segnet misses.
+        variants = []
+        with Image.open(io.BytesIO(png_bytes)) as base:
+            rgb = base.convert("RGB")
+            if mean < 128:  # dark page: invert to black-on-white
+                variants.append(ImageOps.invert(rgb))
+            contrast = ImageOps.autocontrast(rgb.convert("L")).convert("RGB")
+            variants.append(contrast)
+            if rgb.size[0] < 2000:  # upscale small renders
+                scale = 2000 / rgb.size[0]
+                variants.append(
+                    contrast.resize(
+                        (2000, int(rgb.size[1] * scale)), Image.LANCZOS
+                    )
+                )
+        last_exc: Exception = first_exc
+        xml_text = None
+        for index, variant in enumerate(variants):
+            variant_path = work_dir / f"page-v{index}.png"
+            variant.save(variant_path, format="PNG")
+            try:
+                xml_text = _run(variant_path)
+                sys.stderr.write(f"omr retry variant {index} succeeded\n")
+                break
+            except Exception as exc:  # noqa: BLE001 - try next variant
+                last_exc = exc
+        if xml_text is None:
+            raise NoStaffError(
+                "오선을 찾지 못했습니다. 악보가 선명하게 보이는 쪽인지 확인해 주세요."
+            ) from last_exc
 
     refine_musicxml, options = _load_refine()
     refined = refine_musicxml(xml_text, options)
@@ -401,6 +454,14 @@ class handler(BaseHTTPRequestHandler):
                 result = recognize(image_bytes, rotation, title)
             except ValueError as exc:
                 self._send_json(400, {"status": "error", "error": str(exc)})
+                return
+            except NoStaffError as exc:
+                self._send_json(422, {
+                    "status": "error",
+                    "code": "no_staff",
+                    "error": str(exc),
+                    "elapsed_ms": int((time.monotonic() - started) * 1000),
+                })
                 return
             except Exception as exc:
                 traceback.print_exc()
