@@ -1,14 +1,11 @@
-yt-dlp>=2024.1
-# basic-pitch: install with --no-deps on Python 3.12 — the plain install
-# fails because basic-pitch 0.4.0 pins tensorflow<2.15.1, which has no
-# Python 3.12 wheel. Inference runs on the bundled ONNX model instead:
-#   venv/bin/pip install "basic-pitch==0.4.0" --no-deps
-#   venv/bin/pip install onnxruntime librosa pretty_midi resampy scikit-learn scipy mir-eval
-# (mir-eval is a runtime import of basic-pitch's note_creation module,
-# not just an evaluation dependency.)
-basic-pitch>=0.4.0
-pretty_midi>=0.2.10
-music21>=9.0
-fastapi>=0.165.0
-uvicorn>=0.55.0
-httpx>=0.29.0
+# Dependencies for the OMR Vercel Python Function (api/omr.py) only.
+# The YouTube sidecar has its own youtube-draft/requirements.txt;
+# the old root requirements.txt (sidecar copy) was replaced by this file.
+# Model weights (~175MB) are NOT in the bundle: api/omr.py downloads
+# them to /tmp on cold start, keeping the bundle under 500MB.
+homr[cpu]==1.0.0
+onnxruntime==1.32.0
+numpy==2.5.5
+opencv-python-headless==5.1.0.95
+Pillow==13.0.0
+rapidocr==3.10.1

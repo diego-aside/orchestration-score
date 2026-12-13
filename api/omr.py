@@ -1,0 +1,380 @@
+"""Homr OMR as a Vercel Python Function (POST /api/omr).
+
+One page image in, MusicXML + review issues out, synchronously.
+Reuses the sidecar refine layer (api/_omr_refine.py is a copy of
+youtube-draft/youtube_draft/omr_refine.py) and the same refine options
+as youtube-draft/youtube_draft/omr.py.
+
+Why models are downloaded at runtime instead of bundled:
+the pip package ships code only; `homr --init` downloads ~175MB of ONNX
+weights into the package directory. The function filesystem is read-only
+except /tmp, so on cold start we copy the homr package (code, ~19MB) to
+/tmp, download the weights next to it, and import homr from there.
+That also keeps the function bundle (~425MB of dependencies) under the
+500MB Python bundle limit. Warm instances reuse /tmp.
+
+Request (either form):
+  JSON: {"image_base64": "...", "filename": "page.png",
+         "rotation": 0, "title": false}
+  Raw:  image bytes with Content-Type image/png|jpeg|webp
+        (rotation/title via query string, e.g. ?rotation=90)
+Body must stay under Vercel's 4.5MB request limit; send one page at a
+time and downscale/compress large scans client-side.
+
+Response JSON:
+  {"status": "ready"|"needs_review", "musicxml": "...",
+   "part_count": n, "measure_count": n, "note_count": n,
+   "issues": [...], "fixes": [...],
+   "elapsed_ms": n, "model_setup_ms": n, "cold_start": bool}
+
+GET /api/omr           -> health, does not download models
+GET /api/omr?warm=1    -> download models now, report setup time
+
+If the OMR_API_KEY environment variable is set, POST requires the same
+value in the X-OMR-Key header. Unset means open (anyone can spend the
+function's CPU quota); set it before publicizing the endpoint.
+"""
+
+from __future__ import annotations
+
+import base64
+import binascii
+import hashlib
+import importlib.util
+import io
+import json
+import os
+import shutil
+import sys
+import threading
+import time
+import traceback
+import urllib.request
+import xml.etree.ElementTree as ET
+import zipfile
+from http.server import BaseHTTPRequestHandler
+from pathlib import Path
+from urllib.parse import parse_qs, urlparse
+
+# Keep every cache inside /tmp; the rest of the filesystem is read-only.
+os.environ.setdefault("XDG_CACHE_HOME", "/tmp/.cache")
+os.environ.setdefault("MPLCONFIGDIR", "/tmp/.mplconfig")
+os.environ.setdefault("HOME", "/tmp")
+_THREADS = os.environ.get("OMR_THREADS", "2")
+for _var in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS"):
+    os.environ.setdefault(_var, _THREADS)
+
+MAX_BODY_BYTES = 4_400_000  # Vercel request body limit is 4.5MB
+_ALLOWED_ROTATIONS = {0, 90, 180, 270}
+_OVERLAY_ROOT = Path(os.environ.get("OMR_OVERLAY_ROOT", "/tmp/homr-overlay"))
+_MODEL_BASE_URL = (
+    "https://github.com/liebharc/homr/releases/download/onnx_checkpoints/"
+)
+# (path inside the homr package, exact byte size) for homr==1.0.0.
+_MODELS: list[tuple[str, int]] = [
+    ("segmentation/segnet_308-3296ccd40960f90ca6ab9c035cca945675d30a0f.onnx", 57_311_361),
+    ("transformer/encoder_pytorch_model_617-b37c78a93962ecd3b4d64c17c1e4e9452e695497.onnx", 52_827_838),
+    ("transformer/decoder_pytorch_model_617-b37c78a93962ecd3b4d64c17c1e4e9452e695497.onnx", 47_357_593),
+    ("staff_relations/staff_relations_pdmx2-cc40992a36690003f7ed2bebe197016f19242fa6.onnx", 1_573_197),
+    ("staff_relations/staff_pieces_h1-165e413e0edb2d8d2486e2bface8f345e6641ec9.onnx", 1_378_747),
+    ("number_recognition/numbers_v1.onnx", 14_226_192),
+]
+
+# One recognition at a time per instance: Fluid compute can route
+# concurrent requests to one instance, and two Homr runs would not fit
+# in the 2GB Hobby memory limit. Later requests wait on this lock, so
+# clients should send pages sequentially.
+_LOCK = threading.Lock()
+_STATE: dict = {"homr_main": None, "model_setup_ms": None, "refine": None}
+
+
+def _load_refine():
+    """Load the bundled copy of the sidecar refine layer."""
+    if _STATE["refine"] is not None:
+        return _STATE["refine"]
+    path = Path(__file__).resolve().parent / "_omr_refine.py"
+    spec = importlib.util.spec_from_file_location("_omr_refine", path)
+    module = importlib.util.module_from_spec(spec)
+    # dataclasses in the refine module look themselves up in sys.modules
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    # Same combination the sidecar uses (simulation 2026-12-13):
+    # conservative strength, spacing/range rules off, pitch candidates only.
+    options = module.RefineOptions(
+        strength="conservative",
+        rules=frozenset({
+            "measure_duration", "measure_merge", "key_consistency", "part_names",
+            "parallel_fifths", "parallel_octaves", "voice_crossing",
+            "voice_overlap", "melodic_intervals", "pitch_candidates",
+        }),
+        pitch_context="key_and_harmony",
+        part_name_mode="range_and_clef",
+    )
+    _STATE["refine"] = (module.refine_musicxml, options)
+    return _STATE["refine"]
+
+
+def _models_ready(root: Path) -> bool:
+    return all(
+        (root / rel).is_file() and (root / rel).stat().st_size == size
+        for rel, size in _MODELS
+    )
+
+
+def _download_model(rel_path: str, expected_size: int, dest: Path) -> None:
+    stem = Path(rel_path).stem
+    url = _MODEL_BASE_URL + stem + ".zip"
+    tmp_zip = dest.with_suffix(".zip.tmp")
+    last_error: Exception | None = None
+    for _attempt in range(3):
+        try:
+            request = urllib.request.Request(url, headers={"User-Agent": "omr-function"})
+            with urllib.request.urlopen(request, timeout=120) as response:
+                with open(tmp_zip, "wb") as fh:
+                    shutil.copyfileobj(response, fh, length=1024 * 1024)
+            with zipfile.ZipFile(tmp_zip) as archive:
+                members = [n for n in archive.namelist() if n.endswith(".onnx")]
+                if len(members) != 1:
+                    raise RuntimeError(f"{url}: expected one .onnx, got {members}")
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                with archive.open(members[0]) as src, open(dest, "wb") as out:
+                    shutil.copyfileobj(src, out, length=1024 * 1024)
+            if dest.stat().st_size != expected_size:
+                raise RuntimeError(
+                    f"{rel_path}: size {dest.stat().st_size} != {expected_size}"
+                )
+            return
+        except Exception as exc:  # retry transient network failures
+            last_error = exc
+            dest.unlink(missing_ok=True)
+        finally:
+            tmp_zip.unlink(missing_ok=True)
+    raise RuntimeError(f"model download failed: {rel_path}: {last_error}")
+
+
+def _ensure_homr():
+    """Copy homr code to /tmp, fetch weights once, import from overlay."""
+    if _STATE["homr_main"] is not None:
+        return _STATE["homr_main"], 0
+    started = time.monotonic()
+    overlay_pkg = _OVERLAY_ROOT / "homr"
+    if not _models_ready(overlay_pkg):
+        spec = importlib.util.find_spec("homr")
+        if spec is None or not spec.submodule_search_locations:
+            raise RuntimeError("homr package is not installed")
+        source_pkg = Path(spec.submodule_search_locations[0])
+        if overlay_pkg.exists():
+            shutil.rmtree(overlay_pkg)
+        shutil.copytree(
+            source_pkg,
+            overlay_pkg,
+            ignore=shutil.ignore_patterns("__pycache__", "*.onnx", "*.pyc"),
+        )
+        for rel_path, size in _MODELS:
+            dest = overlay_pkg / rel_path
+            if not (dest.is_file() and dest.stat().st_size == size):
+                _download_model(rel_path, size, dest)
+    if str(_OVERLAY_ROOT) not in sys.path:
+        sys.path.insert(0, str(_OVERLAY_ROOT))
+    # If a previous warm import resolved homr from site-packages (no
+    # weights there), drop it so the overlay copy wins.
+    existing = sys.modules.get("homr")
+    if existing is not None and not str(
+        getattr(existing, "__file__", "")
+    ).startswith(str(_OVERLAY_ROOT)):
+        for name in [n for n in sys.modules if n == "homr" or n.startswith("homr.")]:
+            del sys.modules[name]
+    from homr import main as homr_main
+
+    _STATE["homr_main"] = homr_main
+    _STATE["model_setup_ms"] = int((time.monotonic() - started) * 1000)
+    return homr_main, _STATE["model_setup_ms"]
+
+
+def _inspect_musicxml(xml_text: str) -> dict[str, int]:
+    root = ET.fromstring(xml_text)
+    local = lambda tag: tag.rsplit("}", 1)[-1]
+    parts = [el for el in root.iter() if local(el.tag) == "part"]
+    measures = [el for part in parts for el in part if local(el.tag) == "measure"]
+    notes = [
+        el
+        for measure in measures
+        for el in measure.iter()
+        if local(el.tag) == "note"
+    ]
+    return {
+        "part_count": len(parts),
+        "measure_count": len(measures),
+        "note_count": len(notes),
+    }
+
+
+def recognize(image_bytes: bytes, rotation: int, title: bool) -> dict:
+    """Run Homr on one page image and refine the MusicXML."""
+    from PIL import Image, UnidentifiedImageError
+
+    try:
+        with Image.open(io.BytesIO(image_bytes)) as image:
+            image.load()
+            if rotation:
+                image = image.rotate(-rotation, expand=True)
+            buffer = io.BytesIO()
+            image.convert("RGB").save(buffer, format="PNG")
+            png_bytes = buffer.getvalue()
+    except (UnidentifiedImageError, OSError) as exc:
+        raise ValueError(f"unsupported image: {exc}") from exc
+
+    homr_main, setup_ms = _ensure_homr()
+    work_dir = Path("/tmp/omr-work") / hashlib.sha256(png_bytes).hexdigest()[:16]
+    work_dir.mkdir(parents=True, exist_ok=True)
+    image_path = work_dir / "page.png"
+    image_path.write_bytes(png_bytes)
+
+    title_detection = False
+    if title:
+        try:
+            homr_main.download_ocr_weights()
+            title_detection = True
+        except Exception:
+            title_detection = False  # OCR is optional; never fail the page
+
+    config = homr_main.ProcessingConfig(
+        enable_debug=False,
+        enable_cache=False,
+        write_staff_positions=False,
+        read_staff_positions=False,
+        selected_staff=-1,
+        transformer_use_gpu=False,
+        segnet_use_gpu=False,
+        coreml_encoder=False,
+        title_detection=title_detection,
+    )
+    xml_path = homr_main.process_image(
+        str(image_path), config, homr_main.XmlGeneratorArguments()
+    )
+    xml_text = Path(xml_path).read_text(encoding="utf-8")
+
+    refine_musicxml, options = _load_refine()
+    refined = refine_musicxml(xml_text, options)
+    counts = _inspect_musicxml(refined.xml)
+    return {
+        "status": "ready" if counts["note_count"] else "needs_review",
+        "musicxml": refined.xml,
+        **counts,
+        "issues": refined.issues,
+        "fixes": refined.fixes,
+        "model_setup_ms": setup_ms,
+    }
+
+
+class handler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, format, *args):  # keep function logs readable
+        sys.stderr.write("%s - %s\n" % (self.address_string(), format % args))
+
+    def _send_json(self, status: int, payload: dict) -> None:
+        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_OPTIONS(self):
+        self.send_response(204)
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type, X-OMR-Key")
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def do_GET(self):
+        query = parse_qs(urlparse(self.path).query)
+        if query.get("warm", ["0"])[0] in ("1", "true"):
+            with _LOCK:
+                try:
+                    _, setup_ms = _ensure_homr()
+                except Exception as exc:
+                    self._send_json(502, {"status": "error", "error": str(exc)})
+                    return
+            self._send_json(200, {
+                "status": "ok", "models_ready": True, "model_setup_ms": setup_ms,
+            })
+            return
+        self._send_json(200, {
+            "status": "ok",
+            "models_ready": _STATE["homr_main"] is not None
+            or _models_ready(_OVERLAY_ROOT / "homr"),
+            "model_setup_ms": _STATE["model_setup_ms"],
+        })
+
+    def do_POST(self):
+        started = time.monotonic()
+        api_key = os.environ.get("OMR_API_KEY")
+        if api_key and self.headers.get("X-OMR-Key") != api_key:
+            self._send_json(401, {"status": "error", "error": "invalid X-OMR-Key"})
+            return
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            length = 0
+        if length <= 0:
+            self._send_json(400, {"status": "error", "error": "empty body"})
+            return
+        if length > MAX_BODY_BYTES:
+            self._send_json(413, {
+                "status": "error",
+                "error": f"body {length} bytes exceeds {MAX_BODY_BYTES}; "
+                         "send one page image, compressed",
+            })
+            return
+        body = self.rfile.read(length)
+        content_type = (self.headers.get("Content-Type") or "").lower()
+        query = parse_qs(urlparse(self.path).query)
+        rotation = 0
+        title = False
+        try:
+            if "application/json" in content_type:
+                payload = json.loads(body.decode("utf-8"))
+                encoded = payload.get("image_base64") or ""
+                if "," in encoded[:64]:  # tolerate data: URLs
+                    encoded = encoded.split(",", 1)[1]
+                image_bytes = base64.b64decode(encoded, validate=True)
+                rotation = int(payload.get("rotation", 0))
+                title = bool(payload.get("title", False))
+            elif content_type.startswith("image/"):
+                image_bytes = body
+                rotation = int(query.get("rotation", ["0"])[0])
+                title = query.get("title", ["0"])[0] in ("1", "true")
+            else:
+                self._send_json(415, {
+                    "status": "error",
+                    "error": "send application/json {image_base64} or raw image/*",
+                })
+                return
+            if rotation not in _ALLOWED_ROTATIONS:
+                raise ValueError("rotation must be 0/90/180/270")
+        except (ValueError, binascii.Error, UnicodeDecodeError) as exc:
+            self._send_json(400, {"status": "error", "error": str(exc)})
+            return
+
+        cold_start = _STATE["homr_main"] is None
+        with _LOCK:
+            try:
+                result = recognize(image_bytes, rotation, title)
+            except ValueError as exc:
+                self._send_json(400, {"status": "error", "error": str(exc)})
+                return
+            except Exception as exc:
+                traceback.print_exc()
+                self._send_json(502, {
+                    "status": "error",
+                    "error": f"{exc.__class__.__name__}: {exc}",
+                    "elapsed_ms": int((time.monotonic() - started) * 1000),
+                })
+                return
+        result["cold_start"] = cold_start
+        result["elapsed_ms"] = int((time.monotonic() - started) * 1000)
+        self._send_json(200, result)
