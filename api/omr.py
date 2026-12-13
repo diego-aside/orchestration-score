@@ -124,15 +124,15 @@ def _models_ready(root: Path) -> bool:
 def _download_model(rel_path: str, expected_size: int, dest: Path) -> None:
     stem = Path(rel_path).stem
     url = _MODEL_BASE_URL + stem + ".zip"
-    tmp_zip = dest.with_suffix(".zip.tmp")
     last_error: Exception | None = None
     for _attempt in range(3):
         try:
+            # Keep the zip in memory: /tmp space is tight (500MB limit,
+            # shared with whatever the runtime unpacks there).
             request = urllib.request.Request(url, headers={"User-Agent": "omr-function"})
             with urllib.request.urlopen(request, timeout=120) as response:
-                with open(tmp_zip, "wb") as fh:
-                    shutil.copyfileobj(response, fh, length=1024 * 1024)
-            with zipfile.ZipFile(tmp_zip) as archive:
+                payload = response.read()
+            with zipfile.ZipFile(io.BytesIO(payload)) as archive:
                 members = [n for n in archive.namelist() if n.endswith(".onnx")]
                 if len(members) != 1:
                     raise RuntimeError(f"{url}: expected one .onnx, got {members}")
@@ -147,8 +147,6 @@ def _download_model(rel_path: str, expected_size: int, dest: Path) -> None:
         except Exception as exc:  # retry transient network failures
             last_error = exc
             dest.unlink(missing_ok=True)
-        finally:
-            tmp_zip.unlink(missing_ok=True)
     raise RuntimeError(f"model download failed: {rel_path}: {last_error}")
 
 
@@ -303,11 +301,15 @@ class handler(BaseHTTPRequestHandler):
                 "status": "ok", "models_ready": True, "model_setup_ms": setup_ms,
             })
             return
+        usage = shutil.disk_usage("/tmp")
         self._send_json(200, {
             "status": "ok",
             "models_ready": _STATE["homr_main"] is not None
             or _models_ready(_OVERLAY_ROOT / "homr"),
             "model_setup_ms": _STATE["model_setup_ms"],
+            "tmp_total_mb": round(usage.total / 1e6),
+            "tmp_free_mb": round(usage.free / 1e6),
+            "tmp_entries": sorted(os.listdir("/tmp"))[:50],
         })
 
     def do_POST(self):
