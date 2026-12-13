@@ -314,12 +314,8 @@ export function defaultBankForPartName(name: string): string {
 }
 
 export function samplesBaseUrl(): string {
-  const meta = import.meta as ImportMeta & {
-    env?: {
-      VITE_SAMPLES_BASE_URL?: unknown;
-    };
-  };
-  const configured = meta.env?.VITE_SAMPLES_BASE_URL;
+  // Direct member access so Vite inlines the value at build time.
+  const configured: unknown = import.meta.env?.VITE_SAMPLES_BASE_URL;
   const base =
     typeof configured === "string" && configured.length > 0
       ? configured
