@@ -15,6 +15,10 @@ RUN pip install --no-cache-dir --no-deps "basic-pitch==0.4.0" \
 
 COPY youtube-draft/youtube_draft ./youtube_draft
 
+# Homr OMR models (~149MB) are baked into the image so the first
+# recognition job does not pay the download.
+RUN homr --init || true
+
 EXPOSE 8787
 
 # Railway 등 호스트가 PORT 환경변수를 주입하면 그 포트로 뜬다. 없으면 8787.

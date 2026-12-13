@@ -18,13 +18,13 @@ import threading
 from typing import Any, Literal
 import uuid
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
 from pydantic import BaseModel, Field
 import uvicorn
 
-from . import beat, engrave, ingest, transcribe
+from . import beat, engrave, ingest, omr, transcribe
 
 
 VERSION = "0.1.0"
@@ -418,9 +418,14 @@ def create_app(
         jobs_dir=resolved_jobs_dir,
         transcriptions_dir=resolved_transcriptions_dir,
     )
+    omr_runtime = omr.OmrRuntime(
+        jobs_dir=resolved_jobs_dir / "omr",
+        work_dir=resolved_jobs_dir / "omr-work",
+    )
 
     application = FastAPI(title="YouTube Draft Sidecar", version=VERSION)
     application.state.runtime = runtime
+    application.state.omr_runtime = omr_runtime
     application.add_middleware(
         CORSMiddleware,
         allow_origins=_allowed_origins(),
@@ -507,6 +512,52 @@ def create_app(
             media_type="application/xml",
             filename=musicxml_path.name,
         )
+
+    @application.post("/omr/jobs", status_code=202)
+    async def create_omr_job(
+        file: UploadFile = File(...),
+        pages: str | None = Form(default=None),
+    ) -> dict[str, Any]:
+        parsed_pages = None
+        if pages:
+            try:
+                parsed_pages = json.loads(pages)
+            except json.JSONDecodeError:
+                raise HTTPException(
+                    status_code=422,
+                    detail={"reason": "invalid_pages", "message": "pages must be JSON"},
+                )
+        data = await file.read()
+        return omr_runtime.create_job(
+            data, file.filename or "upload", parsed_pages, None
+        )
+
+    @application.get("/omr/jobs/{job_id}")
+    def get_omr_job(job_id: str) -> dict[str, Any]:
+        record = omr_runtime.get_job(job_id)
+        if record is None:
+            raise HTTPException(status_code=404, detail="job_not_found")
+        return record
+
+    @application.post("/omr/jobs/{job_id}/retry")
+    def retry_omr_job(job_id: str) -> dict[str, Any]:
+        record = omr_runtime.retry_job(job_id)
+        if record is None:
+            raise HTTPException(status_code=404, detail="job_not_found")
+        return record
+
+    @application.get("/omr/jobs/{job_id}/musicxml")
+    def get_omr_musicxml(job_id: str) -> PlainTextResponse:
+        record = omr_runtime.get_job(job_id)
+        if record is None:
+            raise HTTPException(status_code=404, detail="job_not_found")
+        xml = omr_runtime.result_xml(job_id)
+        if xml is None:
+            raise HTTPException(
+                status_code=409,
+                detail={"detail": "job_not_done", "status": record["status"]},
+            )
+        return PlainTextResponse(xml, media_type="application/xml")
 
     return application
 
