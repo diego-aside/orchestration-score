@@ -243,6 +243,58 @@ def _inspect_musicxml(xml_text: str) -> dict[str, int]:
 class NoStaffError(Exception):
     """Page image contains no detectable staff (client-actionable)."""
 
+    def __init__(self, message: str, stats: dict | None = None):
+        super().__init__(message)
+        self.stats = stats or {}
+
+
+def page_stats(png_bytes: bytes) -> dict:
+    """Diagnostics for one page image: size, mean brightness, ink ratio."""
+    from PIL import Image, ImageStat
+
+    with Image.open(io.BytesIO(png_bytes)) as probe:
+        gray = probe.convert("L")
+        mean = ImageStat.Stat(gray).mean[0]
+        hist = gray.histogram()
+        ink = sum(hist[:128]) / max(1, gray.size[0] * gray.size[1])
+        return {
+            "width": probe.size[0],
+            "height": probe.size[1],
+            "mean_brightness": round(mean, 1),
+            "ink_ratio": round(ink, 5),
+        }
+
+
+def render_pdf_page(pdf_bytes: bytes, page_index: int, target_width: int) -> bytes:
+    """Render one PDF page to PNG bytes with PDFium (server-side).
+
+    Browser PDF.js renders can come out blank for scanned PDFs whose
+    image XObjects (JBIG2/JPEG2000) fail to decode, or when the canvas
+    is captured before rendering finishes. Rendering here from the
+    original PDF bytes bypasses that whole class of failure.
+    """
+    import pypdfium2 as pdfium
+
+    try:
+        pdf = pdfium.PdfDocument(pdf_bytes)
+    except Exception as exc:
+        raise ValueError(f"unsupported PDF: {exc}") from exc
+    try:
+        if page_index < 0 or page_index >= len(pdf):
+            raise ValueError(
+                f"page {page_index} out of range (document has {len(pdf)} pages)"
+            )
+        page = pdf[page_index]
+        width_pt = page.get_width()
+        scale = target_width / width_pt if width_pt else 2.0
+        bitmap = page.render(scale=scale)
+        image = bitmap.to_pil().convert("RGB")
+        buffer = io.BytesIO()
+        image.save(buffer, format="PNG")
+        return buffer.getvalue()
+    finally:
+        pdf.close()
+
 
 def recognize(image_bytes: bytes, rotation: int, title: bool) -> dict:
     """Run Homr on one page image and refine the MusicXML."""
@@ -285,15 +337,14 @@ def recognize(image_bytes: bytes, rotation: int, title: bool) -> dict:
         title_detection=title_detection,
     )
     # Log page stats so failures are diagnosable from function logs.
-    from PIL import ImageOps, ImageStat
+    from PIL import ImageOps
 
-    with Image.open(io.BytesIO(png_bytes)) as probe:
-        gray = probe.convert("L")
-        mean = ImageStat.Stat(gray).mean[0]
-        sys.stderr.write(
-            f"omr page {probe.size[0]}x{probe.size[1]} mean={mean:.1f} "
-            f"bytes={len(image_bytes)}\n"
-        )
+    stats = page_stats(png_bytes)
+    mean = stats["mean_brightness"]
+    sys.stderr.write(
+        f"omr page {stats['width']}x{stats['height']} mean={mean:.1f} "
+        f"ink={stats['ink_ratio']:.5f} bytes={len(image_bytes)}\n"
+    )
 
     def _run(path: Path) -> str:
         xml = homr_main.process_image(
@@ -315,6 +366,21 @@ def recognize(image_bytes: bytes, rotation: int, title: bool) -> dict:
                 variants.append(ImageOps.invert(rgb))
             contrast = ImageOps.autocontrast(rgb.convert("L")).convert("RGB")
             variants.append(contrast)
+            # Binarize: faint scans become solid black-on-white.
+            variants.append(
+                rgb.convert("L").point(lambda v: 0 if v < 180 else 255).convert("RGB")
+            )
+            if rgb.size[0] > 1800:
+                # Oversized renders (browser target width 2400-3400px)
+                # can break staff detection; verified widths are
+                # ~935-1650px. Downscale before giving up.
+                for target in (1600, 1200):
+                    scale = target / rgb.size[0]
+                    variants.append(
+                        contrast.resize(
+                            (target, int(rgb.size[1] * scale)), Image.LANCZOS
+                        )
+                    )
             if rgb.size[0] < 2000:  # upscale small renders
                 scale = 2000 / rgb.size[0]
                 variants.append(
@@ -335,7 +401,8 @@ def recognize(image_bytes: bytes, rotation: int, title: bool) -> dict:
                 last_exc = exc
         if xml_text is None:
             raise NoStaffError(
-                "오선을 찾지 못했습니다. 악보가 선명하게 보이는 쪽인지 확인해 주세요."
+                "오선을 찾지 못했습니다. 악보가 선명하게 보이는 쪽인지 확인해 주세요.",
+                stats=stats,
             ) from last_exc
 
     refine_musicxml, options = _load_refine()
@@ -348,6 +415,7 @@ def recognize(image_bytes: bytes, rotation: int, title: bool) -> dict:
         "issues": refined.issues,
         "fixes": refined.fixes,
         "model_setup_ms": setup_ms,
+        "page_stats": stats,
     }
 
 
@@ -426,20 +494,40 @@ class handler(BaseHTTPRequestHandler):
         try:
             if "application/json" in content_type:
                 payload = json.loads(body.decode("utf-8"))
-                encoded = payload.get("image_base64") or ""
-                if "," in encoded[:64]:  # tolerate data: URLs
-                    encoded = encoded.split(",", 1)[1]
-                image_bytes = base64.b64decode(encoded, validate=True)
                 rotation = int(payload.get("rotation", 0))
                 title = bool(payload.get("title", False))
+                if payload.get("pdf_base64"):
+                    encoded = payload["pdf_base64"]
+                    if "," in encoded[:64]:
+                        encoded = encoded.split(",", 1)[1]
+                    pdf_bytes = base64.b64decode(encoded, validate=True)
+                    image_bytes = render_pdf_page(
+                        pdf_bytes,
+                        int(payload.get("page", 0)),
+                        int(payload.get("width", 1600)),
+                    )
+                else:
+                    encoded = payload.get("image_base64") or ""
+                    if "," in encoded[:64]:  # tolerate data: URLs
+                        encoded = encoded.split(",", 1)[1]
+                    image_bytes = base64.b64decode(encoded, validate=True)
             elif content_type.startswith("image/"):
                 image_bytes = body
                 rotation = int(query.get("rotation", ["0"])[0])
                 title = query.get("title", ["0"])[0] in ("1", "true")
+            elif "application/pdf" in content_type:
+                rotation = int(query.get("rotation", ["0"])[0])
+                title = query.get("title", ["0"])[0] in ("1", "true")
+                image_bytes = render_pdf_page(
+                    body,
+                    int(query.get("page", ["0"])[0]),
+                    int(query.get("width", ["1600"])[0]),
+                )
             else:
                 self._send_json(415, {
                     "status": "error",
-                    "error": "send application/json {image_base64} or raw image/*",
+                    "error": "send application/json {image_base64|pdf_base64}, "
+                             "raw image/*, or raw application/pdf",
                 })
                 return
             if rotation not in _ALLOWED_ROTATIONS:
@@ -460,6 +548,7 @@ class handler(BaseHTTPRequestHandler):
                     "status": "error",
                     "code": "no_staff",
                     "error": str(exc),
+                    "page_stats": exc.stats,
                     "elapsed_ms": int((time.monotonic() - started) * 1000),
                 })
                 return
