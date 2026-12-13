@@ -17,7 +17,7 @@ COPY youtube-draft/youtube_draft ./youtube_draft
 
 # Homr OMR models (~149MB) are baked into the image so the first
 # recognition job does not pay the download.
-RUN homr --init || true
+RUN homr --init
 
 EXPOSE 8787
 
