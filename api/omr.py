@@ -305,6 +305,16 @@ def recognize(image_bytes: bytes, rotation: int, title: bool) -> dict:
             image.load()
             if rotation:
                 image = image.rotate(-rotation, expand=True)
+            # Composite alpha on white: transparent pages whose RGB
+            # underlay is black otherwise become solid black and
+            # staff detection finds nothing (repro 2026-12-13).
+            if image.mode in ("RGBA", "LA") or (
+                image.mode == "P" and "transparency" in image.info
+            ):
+                rgba = image.convert("RGBA")
+                background = Image.new("RGB", rgba.size, "white")
+                background.paste(rgba, mask=rgba.split()[3])
+                image = background
             buffer = io.BytesIO()
             image.convert("RGB").save(buffer, format="PNG")
             png_bytes = buffer.getvalue()
@@ -346,6 +356,14 @@ def recognize(image_bytes: bytes, rotation: int, title: bool) -> dict:
         f"ink={stats['ink_ratio']:.5f} bytes={len(image_bytes)}\n"
     )
 
+    if mean < 128:
+        # Dark-background page: invert before the first run. Fed as-is,
+        # Homr returns a wrong "success" instead of no_staff.
+        from PIL import ImageOps as _Ops
+
+        with Image.open(io.BytesIO(png_bytes)) as dark:
+            _Ops.invert(dark.convert("RGB")).save(image_path, format="PNG")
+
     def _run(path: Path) -> str:
         xml = homr_main.process_image(
             str(path), config, homr_main.XmlGeneratorArguments()
@@ -362,6 +380,30 @@ def recognize(image_bytes: bytes, rotation: int, title: bool) -> dict:
         variants = []
         with Image.open(io.BytesIO(png_bytes)) as base:
             rgb = base.convert("RGB")
+            # Ink bounding-box crop + upscale: content occupying a
+            # small share of the page (wide margins, small staves,
+            # two-page spreads) falls below segnet's notehead size
+            # after Homr's internal 1920px normalization. Cropping to
+            # the ink and upscaling restores detection (repro
+            # 2026-12-13: content width <=25% of page = no_staff,
+            # crop+1647px = full recovery).
+            gray = rgb.convert("L")
+            bbox = gray.point(lambda v: 255 if v < 200 else 0).getbbox()
+            if bbox and (bbox[2] - bbox[0]) < rgb.size[0] * 0.85:
+                pad = 40
+                box = (
+                    max(0, bbox[0] - pad),
+                    max(0, bbox[1] - pad),
+                    min(rgb.size[0], bbox[2] + pad),
+                    min(rgb.size[1], bbox[3] + pad),
+                )
+                cropped = rgb.crop(box)
+                scale = 1647 / cropped.size[0]
+                variants.append(
+                    cropped.resize(
+                        (1647, int(cropped.size[1] * scale)), Image.LANCZOS
+                    )
+                )
             if mean < 128:  # dark page: invert to black-on-white
                 variants.append(ImageOps.invert(rgb))
             contrast = ImageOps.autocontrast(rgb.convert("L")).convert("RGB")
