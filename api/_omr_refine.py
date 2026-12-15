@@ -27,6 +27,15 @@ ALL_RULES = frozenset(
         "melodic_intervals",
         "range",
         "pitch_candidates",
+        # Structure-collapse checks (2026-12-15 Audiveris/Homr comparison):
+        # flag only, never auto-fix, whatever the strength.
+        "structure_sanity",
+        "ghost_part",
+        "part_duplication",
+        "pickup_merge",
+        # Wedge candidates from a secondary engine result (Audiveris);
+        # dynamics stay with the primary engine (Homr measured better).
+        "hairpin_candidates",
     }
 )
 
@@ -94,6 +103,19 @@ class RefineOptions:
     rules: frozenset[str] = field(default_factory=lambda: ALL_RULES)
     pitch_context: str = "key_and_harmony"
     part_name_mode: str = "range_and_clef"
+    # Expected structure, when the caller knows it (e.g. from the source
+    # score or a page plan). None means "judge from the output alone".
+    expected_measure_count: int | None = None
+    expected_part_count: int | None = None
+    # Secondary engine MusicXML (Audiveris) used only as a source of
+    # hairpin (wedge) candidates. Its notes and dynamics are not merged:
+    # measured 2026-12-15, Homr dynamics 33/36 exact with no false
+    # positives vs Audiveris 23/36, while wedge starts were Audiveris 18,
+    # Homr 0. Running Audiveris itself stays outside the site path
+    # (Java runtime, ~75MB installer, ~63s/page, page-level crashes);
+    # callers that already have its output pass it here.
+    secondary_xml: str | None = None
+    secondary_source: str = "Audiveris"
 
 
 @dataclass
@@ -1287,6 +1309,279 @@ def _check_pitch_candidates(
             event.pitch = after_midi
 
 
+def _pitched_count(part: PartInfo) -> int:
+    return sum(1 for event in part.events if event.pitch is not None)
+
+
+def _check_structure(
+    parts: list[PartInfo],
+    options: RefineOptions,
+    issues: list[dict],
+) -> None:
+    """Flag structure collapse; never auto-fix (conservative principle).
+
+    Cases from the 2026-12-15 Audiveris/Homr comparison: Homr merged
+    11 measures into 7 on the a-cappella-to-piano entry page, Audiveris
+    fragmented one page into 5 parts with two ghost parts (1-2 notes)
+    and merged the pickup measure so numbering shifted by one.
+    """
+    rules = options.rules
+    if not parts:
+        return
+    measure_counts = [len(part.measures) for part in parts]
+
+    if "structure_sanity" in rules:
+        if len(set(measure_counts)) > 1:
+            issues.append(
+                _issue(
+                    "structure_sanity",
+                    "warn",
+                    -1,
+                    None,
+                    None,
+                    "파트별 마디 수가 서로 다릅니다: "
+                    + ", ".join(
+                        f"part {part.index} {count}마디"
+                        for part, count in zip(parts, measure_counts)
+                    )
+                    + ". 마디 병합·누락 가능성을 원본과 대조하세요.",
+                )
+            )
+        if (
+            options.expected_measure_count is not None
+            and max(measure_counts, default=0) != options.expected_measure_count
+        ):
+            issues.append(
+                _issue(
+                    "structure_sanity",
+                    "warn",
+                    -1,
+                    None,
+                    None,
+                    f"마디 수 {max(measure_counts, default=0)}가 기대값 "
+                    f"{options.expected_measure_count}와 다릅니다. "
+                    "구조 붕괴(마디 병합) 가능성을 확인하고 재처리·폴백을 검토하세요.",
+                )
+            )
+        if (
+            options.expected_part_count is not None
+            and len(parts) != options.expected_part_count
+        ):
+            issues.append(
+                _issue(
+                    "structure_sanity",
+                    "warn",
+                    -1,
+                    None,
+                    None,
+                    f"파트 수 {len(parts)}가 기대값 {options.expected_part_count}와 "
+                    "다릅니다. 파트 파편화·병합 가능성을 원본과 대조하세요.",
+                )
+            )
+        # Same measure index carrying different time signatures across
+        # parts means systems were stitched together wrongly.
+        for index in range(max(measure_counts, default=0)):
+            signatures = {
+                (part.measures[index].beats, part.measures[index].beat_type)
+                for part in parts
+                if index < len(part.measures)
+            }
+            if len(signatures) > 1:
+                label = next(
+                    part.measures[index].label
+                    for part in parts
+                    if index < len(part.measures)
+                )
+                issues.append(
+                    _issue(
+                        "structure_sanity",
+                        "warn",
+                        -1,
+                        label,
+                        None,
+                        "같은 마디에서 파트별 박자표가 서로 다릅니다: "
+                        + ", ".join(f"{b}/{t}" for b, t in sorted(signatures))
+                        + ".",
+                    )
+                )
+
+    if "ghost_part" in rules and len(parts) >= 2:
+        counts = [_pitched_count(part) for part in parts]
+        substantial = max(counts, default=0)
+        for part, count in zip(parts, counts):
+            # 1-3 pitched notes beside substantial parts is a fragment
+            # (Audiveris page 1). Zero-note parts are left alone: a tacet
+            # part (e.g. choir resting through a solo) is legitimate,
+            # and a 5-note solo part in the golden sample stays clean.
+            if 1 <= count <= 3 and substantial >= 20 and len(part.measures) >= 4:
+                issues.append(
+                    _issue(
+                        "ghost_part",
+                        "warn",
+                        part.index,
+                        None,
+                        None,
+                        f"파트에 음이 {count}개뿐입니다. 인식 파편(유령 파트)일 "
+                        "가능성이 있으니 원본 편성과 대조하세요.",
+                    )
+                )
+
+    if "pickup_merge" in rules:
+        for part in parts:
+            if not part.measures:
+                continue
+            first = part.measures[0]
+            _, _, maximum = _duration_state(first)
+            if maximum > first.expected:
+                issues.append(
+                    _issue(
+                        "pickup_merge",
+                        "warn",
+                        part.index,
+                        first.label,
+                        None,
+                        "첫 마디 음가 합이 박자를 넘습니다. 못갖춘마디가 다음 "
+                        "마디와 합쳐져 이후 마디 번호가 밀렸을 수 있습니다.",
+                    )
+                )
+
+
+def _onset_signature(part: PartInfo) -> Counter:
+    """(measure, onset, pitch, duration) multiset in quarter-note units."""
+    signature: Counter = Counter()
+    for event in part.events:
+        if event.pitch is None or event.tie_stop or event.measure_index >= len(part.measures):
+            continue
+        measure = part.measures[event.measure_index]
+        relative = (event.onset - measure.start) / event.divisions
+        signature[
+            (event.measure_index, relative, event.pitch, event.duration / event.divisions)
+        ] += 1
+    return signature
+
+
+def _check_part_duplication(
+    parts: list[PartInfo],
+    rules: frozenset[str],
+    issues: list[dict],
+) -> None:
+    """Flag one part's notes copied verbatim into another part.
+
+    Onset-aligned exact matches only. Legitimate piano doubling of the
+    choir measured 0.17 of the choir part on the verified transcription
+    and 0.0 on the golden sample, so a 0.6 share with at least 12 notes
+    stays clear of normal doubling while catching copy duplication.
+    """
+    if "part_duplication" not in rules or len(parts) < 2:
+        return
+    signatures = [_onset_signature(part) for part in parts]
+    totals = [sum(signature.values()) for signature in signatures]
+    for source in range(len(parts)):
+        if totals[source] < 12:
+            continue
+        for target in range(len(parts)):
+            if target == source or totals[target] < totals[source]:
+                continue
+            overlap = sum((signatures[source] & signatures[target]).values())
+            share = overlap / totals[source]
+            if share >= 0.6:
+                issues.append(
+                    _issue(
+                        "part_duplication",
+                        "warn",
+                        target,
+                        None,
+                        None,
+                        f"part {source}의 음 {overlap}/{totals[source]}개"
+                        f"({share:.0%})가 같은 마디·같은 위치·같은 음높이로 "
+                        f"part {target}에 중복돼 있습니다. 파트 간 복사 중복을 "
+                        "원본과 대조하세요.",
+                    )
+                )
+
+
+def _wedge_starts(root: ET.Element) -> list[tuple[int, str, str]]:
+    """(part_index, measure_label, wedge_type) for crescendo/diminuendo."""
+    result: list[tuple[int, str, str]] = []
+    for part_index, part_node in enumerate(
+        node for node in root if _tag(node) == "part"
+    ):
+        for measure_index, measure in enumerate(_children(part_node, "measure")):
+            label = _measure_label(measure, measure_index)
+            for direction in _children(measure, "direction"):
+                for direction_type in _children(direction, "direction-type"):
+                    for wedge in _children(direction_type, "wedge"):
+                        wedge_type = wedge.get("type", "")
+                        if wedge_type in {"crescendo", "diminuendo"}:
+                            result.append((part_index, label, wedge_type))
+    return result
+
+
+def _check_hairpin_candidates(
+    root: ET.Element,
+    parts: list[PartInfo],
+    options: RefineOptions,
+    issues: list[dict],
+) -> None:
+    """Surface secondary-engine wedge starts as review candidates.
+
+    Candidates only: nothing is written into the score, and dynamics
+    from the secondary engine are ignored (Homr measured more exact).
+    """
+    if "hairpin_candidates" not in options.rules or not options.secondary_xml:
+        return
+    try:
+        secondary_root = ET.fromstring(options.secondary_xml)
+    except ET.ParseError:
+        issues.append(
+            _issue(
+                "hairpin_candidates",
+                "warn",
+                -1,
+                None,
+                None,
+                f"{options.secondary_source} 결과를 읽을 수 없어 헤어핀 후보를 "
+                "가져오지 못했습니다.",
+            )
+        )
+        return
+
+    existing = set(_wedge_starts(root))
+    secondary_part_count = sum(1 for node in secondary_root if _tag(node) == "part")
+    mapping_note = (
+        ""
+        if secondary_part_count == len(parts)
+        else " 파트 수가 달라 파트 대응은 순서 기준 추정입니다."
+    )
+    seen: set[tuple[int, str, str]] = set()
+    for part_index, label, wedge_type in _wedge_starts(secondary_root):
+        key = (part_index, label, wedge_type)
+        if key in existing or key in seen:
+            continue
+        seen.add(key)
+        korean = "크레셴도" if wedge_type == "crescendo" else "디미누엔도"
+        issues.append(
+            _issue(
+                "hairpin_candidates",
+                "info",
+                part_index if part_index < len(parts) else -1,
+                label,
+                None,
+                f"{options.secondary_source}가 {label}마디에서 {korean} 헤어핀 "
+                "시작을 읽었습니다. 원본과 대조해 확정하세요." + mapping_note,
+                candidates=[
+                    {
+                        "label": f"{wedge_type} ({options.secondary_source})",
+                        "wedge_type": wedge_type,
+                        "source": options.secondary_source,
+                        "part_index": part_index,
+                        "measure": label,
+                    }
+                ],
+            )
+        )
+
+
 def _serialize(root: ET.Element, original: str) -> str:
     if root.tag.startswith("{"):
         namespace = root.tag[1:].split("}", 1)[0]
@@ -1351,6 +1646,10 @@ def refine_musicxml(
         parts, selected.rules, issues
     )
     _check_pitch_candidates(parts, selected, issues, fixes)
+    # Structure and hairpin checks only flag; they never edit the score.
+    _check_structure(parts, selected, issues)
+    _check_part_duplication(parts, selected.rules, issues)
+    _check_hairpin_candidates(root, parts, selected, issues)
 
     issues_by_kind = dict(sorted(Counter(item["kind"] for item in issues).items()))
     stats = {

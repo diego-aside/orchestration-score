@@ -111,6 +111,7 @@ def _load_refine():
             "measure_duration", "measure_merge", "key_consistency", "part_names",
             "parallel_fifths", "parallel_octaves", "voice_crossing",
             "voice_overlap", "melodic_intervals", "pitch_candidates",
+        "structure_sanity", "ghost_part", "part_duplication", "pickup_merge",
         }),
         pitch_context="key_and_harmony",
         part_name_mode="range_and_clef",
